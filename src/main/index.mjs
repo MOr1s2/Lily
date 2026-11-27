@@ -1,0 +1,559 @@
+import { app, BrowserWindow, Menu, Tray, desktopCapturer, ipcMain, nativeImage, net,
+  protocol, safeStorage, screen, session, shell, systemPreferences } from 'electron';
+import { EventEmitter, once } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import { dirname, extname, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ANALYSIS_INTERVAL_MS, CAPTURE_INTERVAL_MS, RETENTION_MS, SCREEN_HEIGHT, SCREEN_WIDTH } from '../shared/policy.mjs';
+import { DEEPSEEK_SETTINGS, DeepSeek, DeepSeekError, safeLink, speechLines, userMessage } from './deepseek.mjs';
+import { credentialFile, normalizeKey } from './credentials.mjs';
+import { Observations } from './observations.mjs';
+import { watchWindowsFullscreen } from './windows-fullscreen.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const source = resolve(here, '..');
+const origin = 'lili://app';
+const petPage = `${origin}/renderer/pet.html`;
+const settingsPage = `${origin}/renderer/settings.html`;
+const observations = new Observations();
+const analyses = new Set();
+const observationUpdates = new EventEmitter();
+const state = {
+  configured: false, micOn: false, micEpoch: 0, watchOn: false, watchEpoch: 0,
+  sourceId: null, phase: 'idle', text: '', sources: [], notice: '', watchIssue: '',
+};
+let pet, settings, tray, vault, client, apiKey, turn, captureDisplay;
+let fullscreen = false;
+let openingMic = false;
+let openingObservation = false;
+let credentialChange = false;
+let replyId = 0;
+let noteTimer, watchTimer, windowTimer, pruneTimer, moveTimer, stopFullscreen;
+let panelSignature, ignored, drag;
+let regions = [];
+let history = [];
+let lastFrameSent = 0;
+let lastObservationResult = 0;
+
+protocol.registerSchemesAsPrivileged([{ scheme: 'lili', privileges: {
+  standard: true, secure: true, supportFetchAPI: true, corsEnabled: true,
+} }]);
+app.setName('栗栗');
+if (process.platform === 'win32') app.setAppUserModelId('com.lili.desktop');
+
+function publish() {
+  for (const win of [pet, settings]) {
+    if (win && !win.isDestroyed()) win.webContents.send('lili:state-change', { ...state });
+  }
+  const signature = `${state.configured}/${state.micOn}/${state.watchOn}`;
+  if (tray && signature !== panelSignature) {
+    panelSignature = signature;
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: state.micOn ? '关闭麦克风' : '开启麦克风', click: () => void toggleMic() },
+      { label: state.watchOn ? '关闭屏幕观察' : '开启屏幕观察', click: () => void toggleObservation() },
+      { label: '设置', click: showSettings },
+      { type: 'separator' },
+      { label: '退出栗栗', click: () => app.quit() },
+    ]));
+  }
+}
+
+function notice(message) {
+  clearTimeout(noteTimer);
+  state.notice = message;
+  publish();
+  if (message) noteTimer = setTimeout(() => {
+    state.notice = '';
+    publish();
+  }, 6800);
+}
+
+function requireKey() {
+  if (client) return true;
+  notice('请先在设置中保存 DeepSeek API Key。');
+  showSettings();
+  return false;
+}
+
+function stopMic() {
+  openingMic = false;
+  state.micEpoch++;
+  state.micOn = false;
+  publish();
+}
+
+async function toggleMic() {
+  if (state.micOn || openingMic) return stopMic();
+  if (!requireKey()) return;
+  openingMic = true;
+  const epoch = ++state.micEpoch;
+  try {
+    const permitted = process.platform !== 'darwin' || await systemPreferences.askForMediaAccess('microphone');
+    if (epoch !== state.micEpoch) return;
+    if (!permitted) return notice('请在系统设置中允许栗栗访问麦克风。');
+    state.micOn = true;
+    notice('');
+  } catch {
+    if (epoch === state.micEpoch) notice('麦克风权限无法打开，请检查系统设置。');
+  } finally {
+    if (epoch === state.micEpoch) openingMic = false;
+  }
+}
+
+function petDisplay() {
+  const bounds = pet.getBounds();
+  return screen.getDisplayNearestPoint({ x: bounds.x + bounds.width - 95, y: bounds.y + Math.floor(bounds.height / 2) });
+}
+
+function stopObservation() {
+  openingObservation = false;
+  state.watchEpoch++;
+  state.watchOn = false;
+  state.sourceId = null;
+  state.watchIssue = '';
+  captureDisplay = undefined;
+  clearInterval(watchTimer);
+  for (const request of analyses) request.abort();
+  analyses.clear();
+  lastFrameSent = 0;
+  lastObservationResult = 0;
+  observations.clear();
+  history = history.filter(exchange => exchange.screenUntil === null);
+  observationUpdates.emit('updated');
+  publish();
+}
+
+async function startObservation() {
+  openingObservation = true;
+  const epoch = ++state.watchEpoch;
+  try {
+    const display = petDisplay();
+    const screens = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+    if (epoch !== state.watchEpoch) return;
+    const selected = screens.find(item => item.display_id === String(display.id))
+      ?? (screens.length === 1 && screen.getAllDisplays().length === 1 ? screens[0] : null);
+    if (!selected) return notice('无法获取当前显示器，请检查屏幕录制权限。');
+    captureDisplay = display.id;
+    state.sourceId = selected.id;
+    state.watchOn = true;
+    watchTimer = setInterval(analyzeScreen, ANALYSIS_INTERVAL_MS);
+    notice('');
+  } catch {
+    if (epoch === state.watchEpoch) notice('无法开始屏幕观察，请检查系统录屏权限。');
+  } finally {
+    if (epoch === state.watchEpoch) openingObservation = false;
+  }
+}
+
+async function toggleObservation() {
+  if (state.watchOn || openingObservation) return stopObservation();
+  if (requireKey()) await startObservation();
+}
+
+async function analyzeScreen() {
+  if (!state.watchOn || !client) return;
+  const batch = observations.batch(lastFrameSent);
+  if (batch.length === 0) return;
+  const at = batch.at(-1).at;
+  lastFrameSent = at;
+  const request = new AbortController();
+  analyses.add(request);
+  try {
+    const summary = await client.observe(batch, request.signal);
+    if (!analyses.has(request)) return;
+    observations.addSummary(summary, batch);
+    if (summary) observationUpdates.emit('updated');
+    if (at >= lastObservationResult) {
+      lastObservationResult = at;
+      if (state.watchIssue) {
+        state.watchIssue = '';
+        publish();
+      }
+    }
+  } catch (error) {
+    if (!analyses.has(request)) return;
+    if ([401, 402, 403].includes(error.status)) {
+      stopObservation();
+      notice(userMessage(error));
+    } else if (at >= lastObservationResult) {
+      lastObservationResult = at;
+      const message = userMessage(error);
+      if (state.watchIssue !== message) {
+        state.watchIssue = message;
+        publish();
+      }
+    }
+  } finally {
+    analyses.delete(request);
+  }
+}
+
+function asBuffer(value) {
+  if (value instanceof ArrayBuffer) return Buffer.from(value);
+  if (ArrayBuffer.isView(value)) return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  return null;
+}
+
+function receiveFrame(epoch, value) {
+  if (!state.watchOn || epoch !== state.watchEpoch) return;
+  const buffer = asBuffer(value);
+  if (!buffer || buffer.length > 2 * 1024 * 1024 || buffer[0] !== 0xff || buffer[1] !== 0xd8) return;
+  const size = nativeImage.createFromBuffer(buffer).getSize();
+  if (size.width !== SCREEN_WIDTH || size.height !== SCREEN_HEIGHT) return;
+  observations.addFrame(buffer);
+}
+
+function prune() {
+  const now = Date.now();
+  observations.prune(now);
+  history = history.filter(exchange => exchange.until > now && (exchange.screenUntil === null || exchange.screenUntil > now));
+}
+
+function finishReply(job, message = '') {
+  if (!job || turn !== job) return;
+  job.abort.abort();
+  turn = null;
+  state.phase = 'idle';
+  state.text = '';
+  state.sources = [];
+  if (message) notice(message);
+  else publish();
+}
+
+async function screenContext(question, epoch, signal) {
+  const context = () => state.watchOn && state.watchEpoch === epoch
+    ? observations.context(question)
+    : { summaries: [], expiresAt: null };
+  const recent = context();
+  if (!state.watchOn || recent.summaries.length || !/屏幕|画面|桌面|窗口|你看(到|见)/.test(question)) return recent;
+  // A screen question asked as capture starts can use the first scheduled batch.
+  const wait = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
+  await once(observationUpdates, 'updated', { signal: wait }).catch(() => {});
+  return context();
+}
+
+async function submitVoice(epoch, value) {
+  if (!state.micOn || state.micEpoch !== epoch || !client || turn) return null;
+  const wav = asBuffer(value);
+  if (!wav || wav.length < 44 || wav.length > 8 * 1024 * 1024 || wav.toString('ascii', 0, 4) !== 'RIFF' || wav.toString('ascii', 8, 12) !== 'WAVE') return null;
+  const job = { id: ++replyId, abort: new AbortController(), api: client, audio: new Map(), last: -1 };
+  turn = job;
+  state.phase = 'thinking';
+  notice('');
+  try {
+    const question = await job.api.transcribe(wav, job.abort.signal);
+    if (!question) {
+      finishReply(job, '没有听清，请再说一次。');
+      return null;
+    }
+    const usedScreen = state.watchEpoch;
+    const context = await screenContext(question, usedScreen, job.abort.signal);
+    if (turn !== job) return null;
+    prune();
+    const messages = history.flatMap(item => item.messages);
+    const expiry = [context.expiresAt, ...history.map(item => item.screenUntil)].filter(value => value !== null);
+    const screenUntil = expiry.length ? Math.min(...expiry) : null;
+    const response = await job.api.answer(question, messages, context, job.abort.signal);
+    if (turn !== job) return null;
+    const sentences = speechLines(response.text);
+    if (!sentences.length) throw new DeepSeekError('DeepSeek 没有返回可播报的回复。');
+    job.sentences = sentences;
+    job.sources = response.sources;
+    const now = Date.now();
+    if (screenUntil === null || (screenUntil > now && usedScreen === state.watchEpoch && state.watchOn)) {
+      history.push({ until: now + RETENTION_MS, screenUntil, messages: [
+        { role: 'user', content: question }, { role: 'assistant', content: response.text },
+      ] });
+      history = history.slice(-6);
+    }
+    return { id: job.id, count: sentences.length };
+  } catch (error) {
+    if (turn === job) finishReply(job, userMessage(error));
+    return null;
+  }
+}
+
+async function replyAudio(id, index) {
+  const job = turn;
+  if (!job || job.id !== id || !Number.isInteger(index) || index < 0 || index > job.last + 2 || !job.sentences?.[index]) return null;
+  if (!job.audio.has(index)) job.audio.set(index, job.api.speak(job.sentences[index], job.abort.signal));
+  try {
+    return await job.audio.get(index);
+  } catch (error) {
+    if (turn === job) job.audioError = userMessage(error);
+    return null;
+  }
+}
+
+function replyPlaying(id, index) {
+  if (turn?.id !== id || index !== turn.last + 1 || !turn.sentences?.[index]) return false;
+  turn.last = index;
+  turn.audio.delete(index - 1);
+  state.phase = 'speaking';
+  state.text = turn.sentences[index];
+  state.sources = turn.sources;
+  publish();
+  return true;
+}
+
+function replyWaiting(id, index) {
+  if (turn?.id !== id || turn.last !== index) return;
+  state.phase = 'thinking';
+  state.text = '';
+  state.sources = [];
+  publish();
+}
+
+function mediaError(type, epoch, reason) {
+  if (type === 'mic' && state.micOn && epoch === state.micEpoch) {
+    stopMic();
+    notice(reason === 'NotAllowedError' ? '请在系统设置中允许栗栗访问麦克风。' : '麦克风已断开或不可用。');
+  }
+  if (type === 'display' && state.watchOn && epoch === state.watchEpoch) {
+    stopObservation();
+    const needsPermission = reason === 'NotAllowedError' ||
+      (process.platform === 'darwin' && systemPreferences.getMediaAccessStatus('screen') !== 'granted');
+    notice(needsPermission ? '请在系统设置中允许栗栗录制屏幕，再开启观察。' : '屏幕采集已停止，请重新开启观察。');
+  }
+}
+
+const contentTypes = { '.html': 'text/html', '.css': 'text/css', '.mjs': 'text/javascript', '.webp': 'image/webp', '.png': 'image/png' };
+
+function configureProtocol() {
+  protocol.handle('lili', async request => {
+    const url = new URL(request.url);
+    const path = resolve(source, `.${url.pathname}`);
+    const type = contentTypes[extname(path)];
+    if (url.host !== 'app' || request.method !== 'GET' || !type ||
+      !['renderer', 'shared'].some(dir => path.startsWith(join(source, dir) + sep))) return new Response('Not found', { status: 404 });
+    try {
+      const body = await readFile(path);
+      return new Response(body, { headers: {
+        'Content-Type': type,
+        'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self' blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        'Permissions-Policy': 'microphone=(self), camera=(), display-capture=(self)',
+        'X-Content-Type-Options': 'nosniff',
+      } });
+    } catch {
+      return new Response('Not found', { status: 404 });
+    }
+  });
+}
+
+const preferences = { preload: join(here, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false,
+  backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' };
+const iconPath = join(source, 'renderer', 'assets', 'lili.png');
+
+function prohibitNavigation(win) {
+  win.webContents.on('will-navigate', event => event.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+}
+
+function revealPet() {
+  if (pet && !pet.isDestroyed() && !fullscreen) pet.showInactive();
+}
+
+function showSettings() {
+  if (!settings || settings.isDestroyed()) {
+    settings = new BrowserWindow({ width: 510, height: 625, minWidth: 340, minHeight: 490,
+      title: '栗栗 · 设置', icon: iconPath, show: false, webPreferences: preferences,
+    });
+    settings.setContentProtection(true);
+    prohibitNavigation(settings);
+    settings.once('ready-to-show', () => settings?.show());
+    settings.on('closed', () => { settings = null; });
+    void settings.loadURL(settingsPage);
+  } else {
+    settings.show();
+    settings.focus();
+  }
+}
+
+function createPet() {
+  const area = screen.getPrimaryDisplay().workArea;
+  const width = Math.min(505, area.width);
+  const height = Math.min(449, area.height);
+  pet = new BrowserWindow({ x: area.x + area.width - width - 8, y: area.y + area.height - height - 7,
+    width, height, show: false, frame: false, transparent: true, resizable: false, focusable: false,
+    skipTaskbar: true, alwaysOnTop: true, fullscreenable: false, hasShadow: false, icon: iconPath,
+    webPreferences: preferences,
+  });
+  pet.setAlwaysOnTop(true, 'floating');
+  pet.setContentProtection(true);
+  if (process.platform === 'darwin') pet.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: false });
+  prohibitNavigation(pet);
+  pet.once('ready-to-show', revealPet);
+  pet.on('move', () => {
+    clearTimeout(moveTimer);
+    moveTimer = setTimeout(() => {
+      if (state.watchOn && petDisplay().id !== captureDisplay) {
+        stopObservation();
+        void startObservation();
+      }
+    }, 250);
+  });
+  pet.webContents.on('render-process-gone', () => {
+    stopMic();
+    stopObservation();
+    finishReply(turn);
+    if (pet && !pet.isDestroyed()) void pet.loadURL(petPage);
+  });
+  void pet.loadURL(petPage);
+  windowTimer = setInterval(updateHitTest, 44);
+  stopFullscreen = watchWindowsFullscreen(next => {
+    if (fullscreen === next || !pet || pet.isDestroyed()) return;
+    fullscreen = next;
+    if (fullscreen) {
+      drag = null;
+      pet.hide();
+    } else revealPet();
+  });
+}
+
+function updateHitTest() {
+  if (!pet || pet.isDestroyed() || !pet.isVisible()) return;
+  const cursor = screen.getCursorScreenPoint();
+  const bounds = pet.getBounds();
+  if (drag) {
+    const x = cursor.x - drag.x;
+    const y = cursor.y - drag.y;
+    if (bounds.x !== x || bounds.y !== y) pet.setPosition(x, y, false);
+  }
+  const x = cursor.x - bounds.x;
+  const y = cursor.y - bounds.y;
+  const outside = !drag && !regions.some(rect => x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height);
+  if (ignored !== outside) {
+    ignored = outside;
+    if (process.platform === 'linux') pet.setIgnoreMouseEvents(outside);
+    else pet.setIgnoreMouseEvents(outside, { forward: true });
+  }
+}
+
+function isSender(event, win) {
+  return win && !win.isDestroyed() && event.sender === win.webContents &&
+    event.senderFrame === win.webContents.mainFrame && event.senderFrame.url.startsWith(`${origin}/`);
+}
+
+function wireIPC() {
+  const handle = (channel, handler, role = 'pet') => ipcMain.handle(`lili:${channel}`, (event, ...args) => {
+    if ((role !== 'settings' && isSender(event, pet)) || (role !== 'pet' && isSender(event, settings))) {
+      return handler(...args);
+    }
+    throw new Error('此操作仅在栗栗窗口中可用。');
+  });
+  handle('state', () => ({ ...state }), 'either');
+  handle('mic', toggleMic);
+  handle('observe', toggleObservation);
+  handle('media-error', mediaError);
+  handle('frame', receiveFrame);
+  handle('voice', submitVoice);
+  handle('reply-audio', replyAudio);
+  handle('reply-playing', replyPlaying);
+  handle('reply-waiting', replyWaiting);
+  handle('reply-done', (id, failed) => {
+    if (turn?.id === id) {
+      const problem = failed ? '语音设备无法播放，请检查输出设备。' : turn.audioError;
+      finishReply(turn, problem);
+    }
+  });
+  handle('open-settings', showSettings);
+  handle('test-key', async candidate => {
+    try {
+      const key = candidate ? normalizeKey(candidate) : apiKey;
+      if (!key) throw new DeepSeekError('请先输入 DeepSeek API Key。');
+      await new DeepSeek(key, net.fetch).test();
+    } catch (error) {
+      throw new Error(error instanceof DeepSeekError ? error.message : userMessage(error));
+    }
+  }, 'settings');
+  const updateKey = async value => {
+    if (credentialChange) throw new Error('正在更新密钥，请稍后再试。');
+    credentialChange = true;
+    try {
+      const key = value === null ? null : normalizeKey(value);
+      if (key) await vault.save(key);
+      else await vault.remove();
+      stopMic();
+      stopObservation();
+      finishReply(turn);
+      history = [];
+      apiKey = key;
+      client = key ? new DeepSeek(key, net.fetch) : null;
+      state.configured = Boolean(client);
+      notice('');
+    } finally {
+      credentialChange = false;
+    }
+  };
+  handle('save-key', updateKey, 'settings');
+  handle('forget-key', () => updateKey(null), 'settings');
+  handle('key-page', () => shell.openExternal(DEEPSEEK_SETTINGS), 'settings');
+  handle('citation', url => {
+    const link = safeLink(url);
+    if (link && state.sources.some(source => source.url === link)) return shell.openExternal(link);
+  });
+  ipcMain.on('lili:regions', (event, value) => {
+    if (!isSender(event, pet) || !Array.isArray(value)) return;
+    regions = value.slice(0, 3).filter(rect => rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite));
+    updateHitTest();
+  });
+  ipcMain.on('lili:drag', (event, start) => {
+    if (!isSender(event, pet)) return;
+    if (start === true) {
+      const cursor = screen.getCursorScreenPoint();
+      const bounds = pet.getBounds();
+      drag = { x: cursor.x - bounds.x, y: cursor.y - bounds.y };
+    } else drag = null;
+  });
+}
+
+function configurePermissions() {
+  function allowed(contents, permission, types) {
+    if (contents !== pet?.webContents) return false;
+    if (permission === 'display-capture') return state.watchOn && !types?.includes('audio');
+    return permission === 'media' && state.micOn && (!types?.length || types.every(type => type === 'audio'));
+  }
+  session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => callback(allowed(contents, permission, details?.mediaTypes)));
+  session.defaultSession.setPermissionCheckHandler((contents, permission, _origin, details) => callbackPermission(contents, permission, details));
+  function callbackPermission(contents, permission, details) {
+    return allowed(contents, permission, details?.mediaType ? [details.mediaType] : undefined);
+  }
+}
+
+async function start() {
+  configureProtocol();
+  vault = credentialFile(join(app.getPath('userData'), 'deepseek.key'), safeStorage);
+  try {
+    apiKey = await vault.load();
+    if (apiKey) client = new DeepSeek(apiKey, net.fetch);
+  } catch {
+    state.notice = '无法读取系统密钥，请在设置中重新保存。';
+  }
+  state.configured = Boolean(client);
+  wireIPC();
+  createPet();
+  configurePermissions();
+  tray = new Tray(nativeImage.createFromPath(iconPath).resize({ width: 20, height: 20 }));
+  tray.setToolTip('栗栗');
+  tray.on('click', showSettings);
+  pruneTimer = setInterval(prune, CAPTURE_INTERVAL_MS);
+  publish();
+}
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', () => { if (app.isReady()) showSettings(); });
+  app.on('activate', revealPet);
+  app.on('window-all-closed', () => {});
+  app.on('before-quit', () => {
+    for (const id of [noteTimer, watchTimer, windowTimer, pruneTimer, moveTimer]) clearTimeout(id);
+    stopFullscreen?.();
+    for (const request of analyses) request.abort();
+    turn?.abort.abort();
+    observations.clear();
+  });
+  void app.whenReady().then(start).catch(error => {
+    console.error('栗栗无法启动。', error);
+    app.exit(1);
+  });
+}

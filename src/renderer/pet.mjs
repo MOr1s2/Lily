@@ -1,0 +1,185 @@
+import { startAvatar } from './avatar.mjs';
+import { icon } from './icons.mjs';
+import { Microphone, ScreenCapture, SpeechPlayer } from './media.mjs';
+
+const find = id => document.getElementById(id);
+const pet = find('pet');
+const character = find('character');
+const controls = find('controls');
+const bubble = find('bubble');
+const badge = find('bubble-icon');
+const text = find('message');
+const sources = find('sources');
+const micButton = find('mic');
+const observeButton = find('observe');
+const settingsButton = find('settings');
+const player = new SpeechPlayer();
+let state, hideTimer, activePointer;
+let working = false;
+const mediaError = (type, epoch, reason) => { void window.lili.mediaError(type, epoch, reason).catch(() => {}); };
+const mic = new Microphone(handleSpeech, mediaError);
+const capture = new ScreenCapture(window.lili.pushFrame, mediaError);
+
+function hitRegions() {
+  const elements = [character, bubble];
+  if (controls.hasAttribute('data-visible') || controls.querySelector(':focus-visible')) elements.push(controls);
+  window.lili.hitRegions(elements.map(element => {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return { x, y: y - 4, width, height: height + 6 };
+  }));
+}
+
+function showControls(visible) {
+  clearTimeout(hideTimer);
+  controls.toggleAttribute('data-visible', visible);
+  hitRegions();
+}
+
+function queueHide(delay) {
+  clearTimeout(hideTimer);
+  hideTimer = setTimeout(() => showControls(false), delay);
+}
+
+for (const element of [character, bubble, controls]) {
+  element.addEventListener('pointerenter', event => {
+    if (event.pointerType !== 'touch') showControls(true);
+  });
+  element.addEventListener('pointerleave', event => {
+    if (event.pointerType !== 'touch' && activePointer === undefined) queueHide(1500);
+  });
+}
+controls.addEventListener('pointerup', event => {
+  if (event.pointerType === 'touch') queueHide(3000);
+});
+document.addEventListener('pointerdown', event => {
+  if (event.pointerType === 'touch' && ![character, controls, bubble].some(element => element.contains(event.target))) showControls(false);
+});
+document.addEventListener('focusin', hitRegions);
+document.addEventListener('focusout', () => requestAnimationFrame(hitRegions));
+
+character.addEventListener('pointerdown', event => {
+  if (event.button !== 0 || event.pointerType === 'touch') return;
+  character.setPointerCapture(event.pointerId);
+  activePointer = event.pointerId;
+  window.lili.drag(true);
+});
+
+function releaseDrag(event) {
+  if (event.pointerType === 'touch' && event.type === 'pointerup') {
+    showControls(true);
+    queueHide(3000);
+  }
+  if (event.pointerId !== activePointer) return;
+  activePointer = undefined;
+  window.lili.drag(false);
+  if (!character.matches(':hover')) queueHide(1500);
+}
+
+for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) character.addEventListener(name, releaseDrag);
+
+function setToggle(button, active, name, onIcon, offIcon) {
+  button.setAttribute('aria-pressed', String(active));
+  button.title = `${active ? '关闭' : '开启'}${name}`;
+  icon(button, active ? onIcon : offIcon);
+}
+
+function render(next) {
+  const last = state;
+  state = next;
+  setToggle(micButton, next.micOn, '麦克风', 'mic', 'mic-off');
+  setToggle(observeButton, next.watchOn, '屏幕观察', 'eye', 'eye-off');
+  bubble.dataset.phase = next.phase;
+  bubble.dataset.observing = String(next.watchOn && !next.watchIssue);
+  badge.classList.toggle('status-dot', next.phase === 'idle');
+  if (next.phase === 'thinking') icon(badge, 'ellipsis');
+  else if (next.phase === 'speaking') icon(badge, 'volume-2');
+  else badge.replaceChildren();
+
+  if (next.phase === 'speaking') text.textContent = next.text;
+  else if (next.phase === 'thinking') text.textContent = '思考中';
+  else text.textContent = next.notice || next.watchIssue || (next.watchOn ? '观察中' : '观察已关闭');
+
+  sources.replaceChildren();
+  for (const item of next.sources) {
+    const link = document.createElement('button');
+    const label = document.createElement('span');
+    const marker = document.createElement('span');
+    link.type = 'button';
+    link.title = item.title;
+    label.textContent = item.title;
+    icon(marker, 'arrow-up-right');
+    link.append(label, marker);
+    link.addEventListener('click', () => void window.lili.openCitation(item.url).catch(() => {}));
+    sources.append(link);
+  }
+  sources.hidden = next.sources.length === 0;
+
+  if (last?.phase === 'speaking' && next.phase === 'idle') player.stop();
+  mic.pause(working || next.phase !== 'idle');
+  if (!next.micOn) mic.stop();
+  else if (!last?.micOn || next.micEpoch !== last.micEpoch) void mic.start(next.micEpoch);
+  if (!next.watchOn) capture.stop();
+  else if (!last?.watchOn || next.watchEpoch !== last.watchEpoch) void capture.start(next.watchEpoch, next.sourceId);
+  hitRegions();
+}
+
+async function handleSpeech(epoch, wav) {
+  if (working || !state?.micOn || state.phase !== 'idle') return;
+  working = true;
+  mic.pause(true);
+  let reply;
+  let failed = false;
+  try {
+    reply = await window.lili.submitVoice(epoch, wav);
+    if (!reply) return;
+    const request = index => {
+      const audio = { ready: false };
+      audio.result = window.lili.replyAudio(reply.id, index).catch(() => null).then(bytes => {
+        audio.ready = true;
+        return bytes;
+      });
+      return audio;
+    };
+    let audio = request(0);
+    for (let index = 0; index < reply.count; index++) {
+      const bytes = await audio.result;
+      if (!bytes) break;
+      audio = index + 1 < reply.count ? request(index + 1) : null;
+      await player.play(bytes, () => window.lili.replyPlaying(reply.id, index));
+      if (audio && !audio.ready) await window.lili.replyWaiting(reply.id, index);
+    }
+  } catch {
+    failed = true;
+  } finally {
+    if (reply) await window.lili.replyDone(reply.id, failed).catch(() => {});
+    working = false;
+    mic.pause(state?.phase !== 'idle');
+  }
+}
+
+function connect(button, call) {
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+      await call();
+    } catch {
+      text.textContent = '操作未完成，请再试一次。';
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+connect(micButton, window.lili.toggleMic);
+connect(observeButton, window.lili.toggleObservation);
+connect(settingsButton, () => {
+  showControls(false);
+  return window.lili.settings();
+});
+icon(settingsButton, 'settings');
+const observer = new ResizeObserver(hitRegions);
+observer.observe(pet);
+observer.observe(bubble);
+startAvatar(find('avatar'), () => player.mouth());
+window.lili.onState(render);
+render(await window.lili.state());

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>栗栗 · API 配置</title>
+  <link rel="stylesheet" href="./theme.css">
+  <link rel="stylesheet" href="./settings.css">
+  <script type="module" src="./settings.mjs"></script>
+</head>
+<body>
+  <main>
+    <header class="header">
+      <img src="./assets/lili.png" width="44" height="44" alt="">
+      <div>
+        <h1>DeepSeek</h1>
+        <p>语音对话、屏幕观察与联网搜索</p>
+      </div>
+    </header>
+    <form id="configuration" class="card" autocomplete="off">
+      <div class="field">
+        <div class="field-heading">
+          <label for="api-key">API Key</label>
+          <button class="text-button" id="get-key" type="button">获取 API Key <span id="get-key-icon"></span></button>
+        </div>
+        <div class="key-input">
+          <input id="api-key" type="password" maxlength="512" placeholder="粘贴 DeepSeek API Key" aria-describedby="key-note" spellcheck="false" autocapitalize="off">
+          <button id="reveal-key" class="icon-button" type="button" aria-label="显示密钥" aria-pressed="false" title="显示密钥" disabled></button>
+        </div>
+        <p id="key-note" class="note">密钥由系统加密保存在本机。</p>
+      </div>
+      <dl class="models">
+        <div><dt>对话与画面</dt><dd>deepseek-flash</dd></div>
+        <div><dt>语音播报</dt><dd>Stella 女声</dd></div>
+      </dl>
+      <div class="feedback" role="status" aria-live="polite">
+        <span id="feedback-icon"></span>
+        <span id="feedback">尚未配置</span>
+      </div>
+      <div class="actions">
+        <button class="text-button remove" id="forget-key" type="button" hidden>移除密钥</button>
+        <div class="primary-actions">
+          <button id="test-key" type="button" disabled>测试连接</button>
+          <button id="save-key" type="submit" disabled>保存设置</button>
+        </div>
+      </div>
+    </form>
+    <section class="card observation" aria-labelledby="observation-heading">
+      <span id="watch-icon"></span>
+      <div>
+        <h2 id="observation-heading">屏幕观察</h2>
+        <p>开启后，每秒采集一帧桌宠所在的整个显示器，等比补边到 1920 × 1080。每 5 秒向 DeepSeek 发送一批，每批最多 5 帧。画面和摘要在本机内存中最多保留 30 分钟。</p>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

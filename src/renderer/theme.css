@@ -1,0 +1,23 @@
+:root {
+  color-scheme: light dark;
+  font: 14px/1.55 "Segoe UI Variable", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  --ink: light-dark(#242d26, #edf2ea);
+  --muted: light-dark(#59655a, #b7c4b9);
+  --paper: light-dark(#faf9f4, #242d26);
+  --surface: light-dark(#fffef9, #29342c);
+  --edge: light-dark(#dce3d7, #445148);
+  --moss: light-dark(#315a42, #b7dcc1);
+  --on-moss: light-dark(#fff, #183125);
+  --wash: light-dark(#e9efe4, #35473a);
+  --shadow: light-dark(#24352842, #0007);
+  color: var(--ink);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body, h1, h2, p, dl, dd { margin: 0; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--moss); outline-offset: 2px; }
+button:disabled { opacity: .54; cursor: default; }
+.lucide { display: block; width: 17px; height: 17px; flex: 0 0 17px; }
