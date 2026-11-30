@@ -2,6 +2,8 @@
 // Playback supplies a live open, round and spread pose rather than mock audio.
 export function startAvatar(canvas, speechPose) {
   const sprite = new Image();
+  let portrait = sprite;
+  let revision = null;
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const ctx = canvas.getContext('2d');
   const eyePositions = [
@@ -202,7 +204,7 @@ export function startAvatar(canvas, speechPose) {
   }
 
 
-  sprite.src = new URL('./assets/moon.webp', import.meta.url).href;
+  sprite.src = new URL('./assets/moon.png', import.meta.url).href;
 
   function draw(now) {
     requestAnimationFrame(draw);
@@ -215,7 +217,7 @@ export function startAvatar(canvas, speechPose) {
     if (frame === previousFrame) return;
     previousFrame = frame;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(sprite, 0, 0);
+    ctx.drawImage(portrait, 0, 0);
     closures.forEach((amount, index) => {
       if (amount > .014) drawBlink(ctx, eyes[index], amount);
     });
@@ -224,4 +226,20 @@ export function startAvatar(canvas, speechPose) {
   }
 
   requestAnimationFrame(draw);
+  return next => {
+    if (next === revision) return;
+    revision = next;
+    if (next === null) {
+      portrait = sprite;
+      previousFrame = '';
+      return;
+    }
+    const image = new Image();
+    image.onload = () => {
+      if (revision !== next || image.naturalWidth !== canvas.width || image.naturalHeight !== canvas.height) return;
+      portrait = image;
+      previousFrame = '';
+    };
+    image.src = new URL(`/appearance.png?revision=${next}`, import.meta.url).href;
+  };
 }

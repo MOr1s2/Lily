@@ -22,7 +22,7 @@ let state, hideTimer, activePointer;
 let working = false;
 let controlFailed = false;
 const mediaError = (type, epoch, reason) => { void window.lily.mediaError(type, epoch, reason).catch(() => {}); };
-const mic = new Microphone(handleSpeech, mediaError);
+const mic = new Microphone(handleSpeech, mediaError, epoch => { void window.lily.speechStarted(epoch).catch(() => {}); });
 const capture = new ScreenCapture(window.lily.pushFrame, mediaError);
 
 function hitRegions() {
@@ -111,6 +111,7 @@ function renderStatus() {
 function render(next) {
   const last = state;
   state = next;
+  if (next.appearance !== last?.appearance) showAppearance(next.appearance);
   const micOn = !next.hidden && next.micOn;
   const watchOn = !next.hidden && next.watchOn;
   setToggle(micButton, micOn, '麦克风', 'mic', 'mic-off');
@@ -157,11 +158,20 @@ async function handleSpeech(epoch, wav) {
   if (working || !state?.micOn || state.hidden || state.phase !== 'idle') return;
   working = true;
   mic.pause(true);
-  let reply;
+  try {
+    const reply = await window.lily.submitVoice(epoch, wav);
+    if (reply) await playReply(reply);
+  } catch {
+    // The main process publishes errors and releases the conversation on failure.
+  } finally {
+    working = false;
+    mic.pause(state?.hidden || state?.phase !== 'idle');
+  }
+}
+
+async function playReply(reply) {
   let failed = false;
   try {
-    reply = await window.lily.submitVoice(epoch, wav);
-    if (!reply) return;
     const request = index => {
       const audio = { ready: false };
       audio.result = window.lily.replyAudio(reply.id, index).catch(() => null).then(bytes => {
@@ -181,9 +191,7 @@ async function handleSpeech(epoch, wav) {
   } catch {
     failed = true;
   } finally {
-    if (reply) await window.lily.replyDone(reply.id, failed).catch(() => {});
-    working = false;
-    mic.pause(state?.hidden || state?.phase !== 'idle');
+    await window.lily.replyDone(reply.id, failed).catch(() => {});
   }
 }
 
@@ -215,6 +223,10 @@ icon(hideButton, 'minus');
 const observer = new ResizeObserver(hitRegions);
 observer.observe(pet);
 observer.observe(bubble);
-startAvatar(find('avatar'), () => player.mouth());
+const showAppearance = startAvatar(find('avatar'), () => player.mouth());
+window.lily.onBackgroundReply(reply => {
+  if (working || state?.hidden) void window.lily.replyDone(reply.id, false).catch(() => {});
+  else void playReply(reply);
+});
 window.lily.onState(render);
 render(await window.lily.state());

@@ -8,9 +8,10 @@ export class Microphone {
   #run;
   #paused = false;
 
-  constructor(onSpeech, onError) {
+  constructor(onSpeech, onError, onSpeechStart) {
     this.onSpeech = onSpeech;
     this.onError = onError;
+    this.onSpeechStart = onSpeechStart;
   }
 
   stop() {
@@ -55,7 +56,9 @@ export class Microphone {
       run.node = node;
       node.port.postMessage(this.#paused ? 'pause' : 'resume');
       node.port.onmessage = ({ data }) => {
-        if (this.#run === run && !this.#paused) this.onSpeech(epoch, data);
+        if (this.#run !== run || this.#paused) return;
+        if (data === 'speech-start') this.onSpeechStart?.(epoch);
+        else this.onSpeech(epoch, data);
       };
       const silent = context.createGain();
       silent.gain.value = 0;

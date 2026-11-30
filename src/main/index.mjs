@@ -1,5 +1,5 @@
 import { app, BrowserWindow, Menu, Tray, desktopCapturer, ipcMain, nativeImage, net,
-  protocol, safeStorage, screen, session, shell, systemPreferences } from 'electron';
+  powerMonitor, protocol, safeStorage, screen, session, shell, systemPreferences } from 'electron';
 import { EventEmitter, once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -13,6 +13,10 @@ import { checkUpdate, downloadUpdate, LATEST_RELEASE_PAGE, UpdateCheckError } fr
 import { fetchGitHubUpdate } from './update-http.mjs';
 import { installMacUpdate, macUpdateTarget } from './mac-update.mjs';
 import { watchWindowsFullscreen } from './windows-fullscreen.mjs';
+import { Appearance, AppearanceError, editOutfit } from './appearance.mjs';
+import { readLocalState, writeLocalState } from './local-state.mjs';
+import { Proactive } from './proactive.mjs';
+import { knownHairColor, voiceCommand } from './voice-command.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const source = resolve(here, '..');
@@ -20,7 +24,9 @@ const origin = 'lily://app';
 const petPage = `${origin}/renderer/pet.html`;
 const settingsPage = `${origin}/renderer/settings.html`;
 const credentialName = 'deepseek.key';
+const imageService = 'OpenAI 图像编辑';
 const observations = new Observations();
+const proactive = new Proactive();
 const analyses = new Set();
 const observationUpdates = new EventEmitter();
 const missingKey = { level: 'red', message: '请先在设置中保存 DeepSeek API Key。' };
@@ -29,8 +35,17 @@ const screenPermission = { level: 'yellow', message: '请在系统设置中允�
 const state = {
   version: app.getVersion(), configured: false, hidden: false, micOn: false, micEpoch: 0, watchOn: false, watchEpoch: 0,
   sourceId: null, phase: 'idle', text: '', sources: [], issues: { key: missingKey },
+  proactive: true, imageConfigured: false, appearance: null,
 };
 let pet, settings, tray, vault, client, apiKey, connectionCheck, turn, captureDisplay;
+let imageVault, imageKey, appearance, appearanceEdit, appearanceNotice, background;
+let appearanceRevision = 0;
+let imageKeyChange = false;
+let preferencesFile;
+let preferencesWrite = Promise.resolve();
+let proactiveEpoch = 0;
+let voiceUntil = 0;
+let lastVoiceAt = 0;
 let fullscreen = false;
 let openingMic = false;
 let openingObservation = false;
@@ -67,12 +82,13 @@ function publish() {
   for (const win of [pet, settings]) {
     if (win && !win.isDestroyed()) win.webContents.send('lily:state-change', { ...state });
   }
-  const signature = `${state.hidden}/${state.micOn}/${state.watchOn}`;
+  const signature = `${state.hidden}/${state.micOn}/${state.watchOn}/${state.proactive}`;
   if (tray && signature !== panelSignature) {
     panelSignature = signature;
     const actions = state.hidden ? [{ label: '显示 Lily', click: restorePet }] : [
       { label: state.micOn ? '关闭麦克风' : '开启麦克风', click: () => void toggleMic() },
       { label: state.watchOn ? '关闭屏幕观察' : '开启屏幕观察', click: () => void toggleObservation() },
+      { label: '主动开口', type: 'checkbox', checked: state.proactive, click: item => setProactive(item.checked) },
       { label: '设置', click: showSettings },
       { label: '隐藏 Lily', click: hidePet },
     ];
@@ -82,6 +98,20 @@ function publish() {
       { label: '退出 Lily', click: () => app.quit() },
     ]));
   }
+}
+
+function setProactive(enabled) {
+  if (state.proactive === enabled) return;
+  state.proactive = enabled;
+  resetProactive();
+  publish();
+  const save = preferencesWrite.then(() => writeLocalState(preferencesFile, { proactive: enabled }));
+  preferencesWrite = save.then(
+    () => { if (setIssue('preferences', null)) publish(); },
+    () => {
+      if (setIssue('preferences', { level: 'yellow', message: '暂时无法保存主动开口设置。' })) publish();
+    },
+  );
 }
 
 function setIssue(area, issue) {
@@ -137,6 +167,7 @@ function stopMic() {
   openingMic = false;
   state.micEpoch++;
   state.micOn = false;
+  voiceUntil = 0;
   publish();
 }
 
@@ -183,6 +214,7 @@ function stopObservation(issue = null) {
   lastFrameSent = 0;
   lastObservationResult = 0;
   observations.clear();
+  resetProactive();
   history = history.filter(exchange => exchange.screenUntil === null);
   observationUpdates.emit('updated');
   publish();
@@ -227,20 +259,25 @@ async function analyzeScreen() {
   const at = batch.at(-1).at;
   lastFrameSent = at;
   const request = new AbortController();
+  const tracking = state.proactive && !fullscreen;
+  const epoch = proactiveEpoch;
   analyses.add(request);
   try {
-    const summary = await client.observe(batch, request.signal);
+    const result = await client.observe(batch, request.signal, tracking ? { task: proactive.task } : undefined);
     if (!analyses.has(request)) return;
+    const summary = typeof result === 'string' ? result : result.summary;
     observations.addSummary(summary, batch);
     if (summary) observationUpdates.emit('updated');
     if (at >= lastObservationResult) {
       lastObservationResult = at;
+      if (tracking && epoch === proactiveEpoch) proactive.observe(result.task ?? null, at);
       const observationCleared = setIssue('observation', null);
       if (updateConnectionIssue(null) || observationCleared) publish();
     }
   } catch (error) {
     if (!analyses.has(request) || at < lastObservationResult) return;
     lastObservationResult = at;
+    if (tracking && epoch === proactiveEpoch) proactive.observe(null, at);
     const issue = userIssue(error);
     if ([401, 402, 403].includes(error?.status)) {
       stopObservation(issue);
@@ -275,11 +312,124 @@ function finishReply(job, issue = null) {
   if (!job || turn !== job) return;
   job.abort.abort();
   turn = null;
+  lastVoiceAt = Date.now();
   state.phase = 'idle';
   state.text = '';
   state.sources = [];
   setIssue('voice', issue);
   publish();
+}
+
+function makeReply(api) {
+  return { id: ++replyId, abort: new AbortController(), api, audio: new Map(), last: -1, sources: [] };
+}
+
+function cancelBackground(kind) {
+  if (!background || (kind && background.kind !== kind)) return;
+  background.abort.abort();
+  background = null;
+}
+
+function resetProactive() {
+  proactiveEpoch++;
+  proactive.reset();
+  cancelBackground('proactive');
+  if (turn?.kind === 'proactive') finishReply(turn);
+}
+
+function cancelAppearance() {
+  appearanceEdit?.abort();
+  appearanceEdit = null;
+  appearanceNotice = null;
+  cancelBackground('appearance');
+}
+
+async function editAppearance(command, api) {
+  cancelAppearance();
+  const request = new AbortController();
+  appearanceEdit = request;
+  const { signal } = request;
+  try {
+    if (command.outfit && !imageKey) throw new AppearanceError('换装需要在设置中保存 OpenAI 图像编辑 API Key。');
+    const hair = command.hair ? knownHairColor(command.hair) ?? await api.hairColor(command.hair, signal) : null;
+    if (command.hair && !hair) throw new AppearanceError('没有识别出要更换的发色，请说出颜色名。');
+    signal.throwIfAborted();
+    const result = command.outfit
+      ? await editOutfit(imageKey, appearance.editInput(), command.outfit, net.fetch, signal)
+      : null;
+    const changed = await appearance.apply({ kind: command.kind, hair, result }, signal);
+    if (changed) state.appearance = appearance.png ? ++appearanceRevision : null;
+    if (appearanceEdit === request) {
+      setIssue('appearance', null);
+      const text = command.kind === 'reset' ? '已经恢复默认形象。'
+        : command.kind === 'undo' ? (changed ? '已经换回上一版。' : '还没有上一版形象。') : '换好了。';
+      appearanceNotice = { text, until: Date.now() + 60_000 };
+    }
+    publish();
+  } catch (error) {
+    if (appearanceEdit === request && !signal.aborted) {
+      const message = error instanceof AppearanceError ? error.message : '暂时无法修改形象，请再试一次。';
+      if (setIssue('appearance', { level: 'red', message })) publish();
+    }
+  } finally {
+    if (appearanceEdit === request) appearanceEdit = null;
+  }
+}
+
+function canSpeak(job, now) {
+  if (!client || turn || state.hidden || fullscreen || !pet?.isVisible() || now < voiceUntil) return false;
+  const idleState = powerMonitor.getSystemIdleState(60);
+  if (idleState === 'locked') return false;
+  if (job.kind === 'appearance') {
+    return job.notice === appearanceNotice && job.notice.until > now && now - lastVoiceAt >= 1000;
+  }
+  if (!state.proactive || !state.watchOn || settings?.isVisible() || now - lastVoiceAt < 5000 || proactive.pending(now) !== job.notice) return false;
+  const idle = powerMonitor.getSystemIdleTime();
+  return idle >= 5 && idle < 60 && idleState !== 'idle';
+}
+
+function clearNotice(job) {
+  if (job.kind === 'proactive' && proactive.pending() === job.notice) proactive.discard();
+  if (job.kind === 'appearance' && appearanceNotice === job.notice) appearanceNotice = null;
+}
+
+async function pollBackground() {
+  const now = Date.now();
+  if (appearanceNotice?.until <= now) appearanceNotice = null;
+  if (background) {
+    if (!canSpeak(background, now)) cancelBackground();
+    else if (background.readyBy && background.readyBy <= now) {
+      clearNotice(background);
+      cancelBackground();
+    }
+    return;
+  }
+  const kind = appearanceNotice ? 'appearance' : 'proactive';
+  const notice = appearanceNotice ?? proactive.pending(now);
+  if (!notice || !canSpeak({ kind, notice }, now)) return;
+  const job = { ...makeReply(client), kind, notice, sentences: [notice.text] };
+  background = job;
+  try {
+    const audio = await job.api.speak(notice.text, job.abort.signal);
+    if (background !== job) return;
+    if (!canSpeak(job, Date.now())) return cancelBackground();
+    job.audio.set(0, audio);
+    job.readyBy = Date.now() + 3000;
+    pet.webContents.send('lily:background-reply', { id: job.id, count: 1 });
+  } catch (error) {
+    if (background === job) {
+      clearNotice(job);
+      cancelBackground();
+      if (setIssue('voice', userIssue(error))) publish();
+    }
+  }
+}
+
+function voiceStarted(epoch) {
+  if (!state.micOn || state.micEpoch !== epoch || state.hidden || turn) return;
+  voiceUntil = Date.now() + 30_000;
+  lastVoiceAt = Date.now();
+  cancelBackground();
 }
 
 async function screenContext(question, epoch, signal) {
@@ -298,7 +448,10 @@ async function submitVoice(epoch, value) {
   if (state.hidden || !state.micOn || state.micEpoch !== epoch || !client || turn) return null;
   const wav = asBuffer(value);
   if (!wav || wav.length < 44 || wav.length > 8 * 1024 * 1024 || wav.toString('ascii', 0, 4) !== 'RIFF' || wav.toString('ascii', 8, 12) !== 'WAVE') return null;
-  const job = { id: ++replyId, abort: new AbortController(), api: client, audio: new Map(), last: -1 };
+  voiceUntil = 0;
+  lastVoiceAt = Date.now();
+  cancelBackground();
+  const job = makeReply(client);
   turn = job;
   state.phase = 'waiting';
   publish();
@@ -308,6 +461,25 @@ async function submitVoice(epoch, value) {
     if (updateConnectionIssue(null)) publish();
     if (!question) {
       finishReply(job, { level: 'green', message: '没有听清，请再说一次。' });
+      return null;
+    }
+    const command = voiceCommand(question);
+    if (command?.kind === 'watch') {
+      let acknowledgement = '打开屏幕观察后，我就能帮你留意。';
+      if (state.watchOn && !state.proactive) acknowledgement = '请先在 Lily 的托盘菜单里打开主动开口。';
+      else if (state.watchOn) {
+        proactive.discard();
+        const title = proactive.watch(command.target);
+        acknowledgement = title ? `好，我会留意${title}。` : '好，我会留意这个任务的进度。';
+      }
+      job.sentences = [acknowledgement];
+      state.phase = 'thinking';
+      publish();
+      return { id: job.id, count: job.sentences.length };
+    }
+    if (command) {
+      void editAppearance(command, job.api);
+      finishReply(job);
       return null;
     }
     const usedScreen = state.watchEpoch;
@@ -340,7 +512,7 @@ async function submitVoice(epoch, value) {
 }
 
 async function replyAudio(id, index) {
-  const job = turn;
+  const job = turn?.id === id ? turn : background;
   if (!job || job.id !== id || !Number.isInteger(index) || index < 0 || index > job.last + 2 || !job.sentences?.[index]) return null;
   if (!job.audio.has(index)) job.audio.set(index, job.api.speak(job.sentences[index], job.abort.signal));
   try {
@@ -355,6 +527,15 @@ async function replyAudio(id, index) {
 }
 
 function replyPlaying(id, index) {
+  if (background?.id === id && index === 0) {
+    const job = background;
+    const now = Date.now();
+    if (!job.audio.has(0) || !canSpeak(job, now)) return false;
+    background = null;
+    turn = job;
+    if (job.kind === 'proactive') proactive.spoken(now);
+    else appearanceNotice = null;
+  }
   if (turn?.id !== id || index !== turn.last + 1 || !turn.sentences?.[index]) return false;
   // Restoring visibility alone must not unmute a cancelled reply.
   if (pet.webContents.isAudioMuted()) pet.webContents.setAudioMuted(false);
@@ -394,6 +575,11 @@ const contentTypes = { '.html': 'text/html', '.css': 'text/css', '.mjs': 'text/j
 function configureProtocol() {
   protocol.handle('lily', async request => {
     const url = new URL(request.url);
+    if (url.host === 'app' && request.method === 'GET' && url.pathname === '/appearance.png' && appearance?.png) {
+      return new Response(appearance.png, { headers: {
+        'Content-Type': 'image/png', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+      } });
+    }
     const path = resolve(source, `.${url.pathname}`);
     const type = contentTypes[extname(path)];
     if (url.host !== 'app' || request.method !== 'GET' || !type ||
@@ -436,6 +622,7 @@ function hidePet() {
   pet.webContents.setAudioMuted(true);
   pet.hide();
   settings?.hide();
+  cancelAppearance();
   finishReply(turn);
   stopMic();
   stopObservation();
@@ -451,7 +638,7 @@ function restorePet() {
 function showSettings() {
   if (state.hidden) return;
   if (!settings || settings.isDestroyed()) {
-    settings = new BrowserWindow({ width: 510, height: 510, minWidth: 340, minHeight: 490,
+    settings = new BrowserWindow({ width: 510, height: 530, minWidth: 340, minHeight: 490,
       title: 'Lily · 设置', icon: iconPath, show: false, webPreferences: preferences,
     });
     settings.setContentProtection(true);
@@ -489,6 +676,7 @@ function createPet() {
     }, 250);
   });
   pet.webContents.on('render-process-gone', () => {
+    cancelAppearance();
     stopMic();
     stopObservation();
     finishReply(turn);
@@ -502,6 +690,8 @@ function createPet() {
     if (fullscreen) {
       drag = null;
       pet.hide();
+      resetProactive();
+      cancelBackground();
     } else revealPet();
   });
 }
@@ -551,6 +741,7 @@ function wireIPC() {
   handle('hide-pet', hidePet);
   handle('media-error', mediaError);
   handle('frame', receiveFrame);
+  handle('speech-start', voiceStarted);
   handle('voice', submitVoice);
   handle('reply-audio', replyAudio);
   handle('reply-playing', replyPlaying);
@@ -559,6 +750,13 @@ function wireIPC() {
     if (turn?.id === id) {
       const problem = failed ? { level: 'green', message: '语音设备无法播放，请检查输出设备。' } : turn.audioError;
       finishReply(turn, problem);
+    } else if (background?.id === id) {
+      if (failed) {
+        clearNotice(background);
+        setIssue('voice', { level: 'green', message: '语音设备无法播放，请检查输出设备。' });
+        publish();
+      }
+      cancelBackground();
     }
   });
   handle('open-settings', showSettings);
@@ -584,6 +782,7 @@ function wireIPC() {
       if (key) await vault.save(key);
       else await vault.remove();
       updateConnectionIssue(null);
+      cancelAppearance();
       stopMic();
       stopObservation();
       finishReply(turn);
@@ -601,6 +800,23 @@ function wireIPC() {
   };
   handle('save-key', updateKey, 'settings');
   handle('forget-key', () => updateKey(null), 'settings');
+  handle('image-key', async value => {
+    if (imageKeyChange) throw new Error('正在更新图像编辑密钥，请稍后再试。');
+    imageKeyChange = true;
+    try {
+      const key = value === null ? null : normalizeKey(value, imageService);
+      if (key) await imageVault.save(key);
+      else await imageVault.remove();
+      cancelAppearance();
+      imageKey = key;
+      state.imageConfigured = Boolean(key);
+      setIssue('imageKey', null);
+      setIssue('appearance', null);
+      publish();
+    } finally {
+      imageKeyChange = false;
+    }
+  }, 'settings');
   handle('key-page', () => shell.openExternal(DEEPSEEK_SETTINGS), 'settings');
   handle('check-update', async () => {
     if (checkingUpdate || updateDownload) return { kind: 'error' };
@@ -685,16 +901,27 @@ function configurePermissions() {
 
 async function start() {
   configureProtocol();
-  vault = credentialFile(join(app.getPath('userData'), credentialName), safeStorage);
-  try {
-    apiKey = await vault.load();
-    if (apiKey) {
-      client = new DeepSeek(apiKey, net.fetch);
-      setIssue('key', null);
-    }
-  } catch {
+  const profile = app.getPath('userData');
+  vault = credentialFile(join(profile, credentialName), safeStorage);
+  imageVault = credentialFile(join(profile, 'image.key'), safeStorage, imageService);
+  preferencesFile = join(profile, 'preferences.json');
+  appearance = new Appearance(nativeImage, join(profile, 'appearance.json'));
+  const [chat, images, preferences, portrait] = await Promise.allSettled([
+    vault.load(), imageVault.load(), readLocalState(preferencesFile), appearance.load(join(source, 'renderer', 'assets')),
+  ]);
+  if (chat.status === 'rejected') {
     setIssue('key', { level: 'red', message: '无法读取系统密钥，请在设置中重新保存。' });
+  } else if (chat.value) {
+    apiKey = chat.value;
+    client = new DeepSeek(apiKey, net.fetch);
+    setIssue('key', null);
   }
+  if (images.status === 'fulfilled') imageKey = images.value;
+  else setIssue('imageKey', { level: 'red', message: '无法读取图像编辑密钥，请在设置中重新保存。' });
+  state.imageConfigured = Boolean(imageKey);
+  state.proactive = preferences.value?.proactive !== false;
+  if (appearance.png) state.appearance = ++appearanceRevision;
+  if (portrait.status === 'rejected') setIssue('appearance', { level: 'yellow', message: '无法读取上次保存的形象。' });
   state.configured = Boolean(client);
   wireIPC();
   createPet();
@@ -709,10 +936,13 @@ async function start() {
     if (state.hidden) restorePet();
     else showSettings();
   });
+  powerMonitor.on('lock-screen', resetProactive);
+  powerMonitor.on('suspend', resetProactive);
   refreshPermissions();
   pruneTimer = setInterval(() => {
     prune();
     refreshPermissions();
+    void pollBackground();
   }, CAPTURE_INTERVAL_MS);
   publish();
   void checkConnection();
@@ -737,6 +967,8 @@ else {
     stopFullscreen?.();
     updateConnectionIssue(null);
     updateDownload?.abort();
+    cancelAppearance();
+    cancelBackground();
     for (const request of analyses) request.abort();
     turn?.abort.abort();
     observations.clear();

@@ -9,11 +9,13 @@ contextBridge.exposeInMainWorld('lily', {
     ipcRenderer.on('lily:state-change', receive);
     return () => ipcRenderer.removeListener('lily:state-change', receive);
   },
+  onBackgroundReply: callback => { ipcRenderer.on('lily:background-reply', (_event, reply) => callback(reply)); },
   toggleMic: () => invoke('mic'),
   toggleObservation: () => invoke('observe'),
   hidePet: () => invoke('hide-pet'),
   mediaError: (type, epoch, reason) => invoke('media-error', type, epoch, reason),
   pushFrame: (epoch, jpeg) => invoke('frame', epoch, jpeg),
+  speechStarted: epoch => invoke('speech-start', epoch),
   submitVoice: (epoch, wav) => invoke('voice', epoch, wav),
   replyAudio: (id, index) => invoke('reply-audio', id, index),
   replyPlaying: (id, index) => invoke('reply-playing', id, index),
@@ -22,6 +24,7 @@ contextBridge.exposeInMainWorld('lily', {
   settings: () => invoke('open-settings'),
   saveKey: key => invoke('save-key', key),
   forgetKey: () => invoke('forget-key'),
+  saveImageKey: key => invoke('image-key', key),
   testKey: key => invoke('test-key', key),
   openKeyPage: () => invoke('key-page'),
   checkUpdate: () => invoke('check-update'),

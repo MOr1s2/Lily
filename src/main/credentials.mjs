@@ -1,17 +1,17 @@
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
-export function normalizeKey(value) {
-  if (typeof value !== 'string') throw new Error('请输入 DeepSeek API Key。');
+export function normalizeKey(value, service = 'DeepSeek') {
+  if (typeof value !== 'string') throw new Error(`请输入 ${service} API Key。`);
   const key = value.trim();
-  if (!key || key.length > 512 || !/^[\x21-\x7e]+$/.test(key)) throw new Error('请输入有效的 DeepSeek API Key。');
+  if (!key || key.length > 512 || !/^[\x21-\x7e]+$/.test(key)) throw new Error(`请输入有效的 ${service} API Key。`);
   return key;
 }
 
-export function credentialFile(path, storage) {
+export function credentialFile(path, storage, service) {
   async function save(key) {
     if (!(await storage.isAsyncEncryptionAvailable())) throw new Error('系统的密钥存储当前不可用。');
-    const encrypted = await storage.encryptStringAsync(normalizeKey(key));
+    const encrypted = await storage.encryptStringAsync(normalizeKey(key, service));
     await mkdir(dirname(path), { recursive: true });
     const temporary = `${path}.tmp`;
     try {
@@ -33,7 +33,7 @@ export function credentialFile(path, storage) {
       }
       const { result, shouldReEncrypt } = await storage.decryptStringAsync(encrypted);
       if (shouldReEncrypt) await save(result);
-      return normalizeKey(result);
+      return normalizeKey(result, service);
     },
     save,
     remove: () => rm(path, { force: true }),

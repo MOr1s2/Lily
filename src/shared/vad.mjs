@@ -35,10 +35,11 @@ export function packWav(frames, rate) {
 }
 
 export class VoiceActivity {
-  constructor(rate, onSpeech) {
+  constructor(rate, onSpeech, onSpeechStart = () => {}) {
     this.rate = rate;
     this.block = Math.round(rate / 50);
     this.onSpeech = onSpeech;
+    this.onSpeechStart = onSpeechStart;
     this.noiseFloor = .003;
     this.reset();
   }
@@ -87,6 +88,7 @@ export class VoiceActivity {
         this.frames = this.pre;
         this.pre = [];
         this.silent = 0;
+        this.onSpeechStart();
       }
       return;
     }

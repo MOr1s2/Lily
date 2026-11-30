@@ -4,7 +4,8 @@ class LilyListen extends AudioWorkletProcessor {
   constructor() {
     super();
     this.blocked = false;
-    this.activity = new VoiceActivity(sampleRate, wav => this.port.postMessage(wav, [wav]));
+    this.activity = new VoiceActivity(sampleRate, wav => this.port.postMessage(wav, [wav]),
+      () => this.port.postMessage('speech-start'));
     this.port.onmessage = ({ data }) => {
       const blocked = data === 'pause';
       if (this.blocked !== blocked) this.activity.reset();
