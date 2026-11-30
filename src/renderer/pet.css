@@ -5,7 +5,7 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
   height: 100%;
   --gutter: 24px;
   --figure-bottom: 49px;
-  --figure-height: calc(min(380px, 100vh - 62px) * 2 / 3);
+  --figure-height: calc(min(380px, 100vh - 62px) * 3 / 4);
   --figure-width: calc(var(--figure-height) * 312 / 944);
   --controls-width: 173px;
   user-select: none;

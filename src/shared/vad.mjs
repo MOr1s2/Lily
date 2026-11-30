@@ -2,6 +2,8 @@ const SILENCE_MS = 680;
 const SPEECH_MS = 120;
 const PRE_ROLL_MS = 260;
 const LIMIT_MS = 28_000;
+const SPEECH_START_RMS = .018;
+const SPEECH_START_PEAK = .025;
 
 export function packWav(frames, rate) {
   const samples = frames.reduce((sum, frame) => sum + frame.length, 0);
@@ -73,7 +75,9 @@ export class VoiceActivity {
       peak = Math.max(peak, Math.abs(value));
     }
     const rms = Math.sqrt(power / frame.length);
-    const speech = rms > Math.max(.010, Math.min(.055, this.noiseFloor * 3.2)) && peak > .016;
+    const recording = this.frames !== null;
+    const threshold = Math.max(recording ? .010 : SPEECH_START_RMS, Math.min(.055, this.noiseFloor * 3.2));
+    const speech = rms > threshold && peak > (recording ? .016 : SPEECH_START_PEAK);
     if (!this.frames) {
       if (!speech) this.noiseFloor = this.noiseFloor * .97 + rms * .03;
       this.detected = speech ? this.detected + 20 : Math.max(0, this.detected - 40);

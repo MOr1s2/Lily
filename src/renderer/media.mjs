@@ -42,7 +42,7 @@ export class Microphone {
     };
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: {
-        channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true,
+        channelCount: 1, echoCancellation: { ideal: 'all' }, noiseSuppression: true, autoGainControl: false,
       } });
       if (this.#run !== run) return stopTracks(stream);
       run.stream = stream;

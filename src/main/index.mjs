@@ -297,7 +297,7 @@ async function submitVoice(epoch, value) {
   if (!wav || wav.length < 44 || wav.length > 8 * 1024 * 1024 || wav.toString('ascii', 0, 4) !== 'RIFF' || wav.toString('ascii', 8, 12) !== 'WAVE') return null;
   const job = { id: ++replyId, abort: new AbortController(), api: client, audio: new Map(), last: -1 };
   turn = job;
-  state.phase = 'thinking';
+  state.phase = 'waiting';
   publish();
   try {
     const question = await job.api.transcribe(wav, job.abort.signal);
@@ -314,6 +314,8 @@ async function submitVoice(epoch, value) {
     const messages = history.flatMap(item => item.messages);
     const expiry = [context.expiresAt, ...history.map(item => item.screenUntil)].filter(value => value !== null);
     const screenUntil = expiry.length ? Math.min(...expiry) : null;
+    state.phase = 'thinking';
+    publish();
     const response = await job.api.answer(question, messages, context, job.abort.signal);
     if (turn !== job) return null;
     const sentences = speechLines(response.text);
@@ -364,8 +366,8 @@ function replyPlaying(id, index) {
 }
 
 function replyWaiting(id, index) {
-  if (turn?.id !== id || turn.last !== index) return;
-  state.phase = 'thinking';
+  if (turn?.id !== id || turn.last !== index || state.phase !== 'speaking') return;
+  state.phase = 'waiting';
   state.text = '';
   state.sources = [];
   publish();

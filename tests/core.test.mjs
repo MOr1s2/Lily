@@ -38,17 +38,22 @@ test('five-second batches contain at most five new frames and expire with their 
   assert.deepEqual(log.batch(0, base + RETENTION_MS + 10_000), []);
 });
 
-test('quiet microphone and transient clicks do not start speech; a pause produces one WAV', () => {
+test('quiet background sound and transient clicks do not start speech; a pause produces one WAV', () => {
   const utterances = [];
   const activity = new VoiceActivity(16_000, wav => utterances.push(wav));
   const quiet = new Float32Array(320);
-  const speech = Float32Array.from(quiet, (_, i) => Math.sin(i / 8) * .15);
+  const background = Float32Array.from(quiet, (_, i) => Math.sin(i / 8) * .022);
+  const speech = Float32Array.from(quiet, (_, i) => Math.sin(i / 8) * .075);
   const push = (block, repeats) => { for (let i = 0; i < repeats; i++) activity.push(block); };
   push(quiet, 30);
   push(speech, 1);
   push(quiet, 40);
+  push(background, 65);
+  push(quiet, 40);
   assert.equal(utterances.length, 0);
   push(speech, 24);
+  push(background, 34);
+  assert.equal(utterances.length, 0);
   push(quiet, 33);
   assert.equal(utterances.length, 0);
   push(quiet, 1);
