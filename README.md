@@ -33,3 +33,5 @@ npm run package
 ```
 
 需要 Node.js 22.12 或以上。打包结果在 `dist/`。在 macOS 上运行 `npm run package -- mac-universal` 会生成临时签名的通用 DMG 和供旧版应用内更新使用的 ZIP。其他系统可以用 `LILY_MAC_CODESIGN` 指定 `rcodesign` 来构建 macOS 通用 ZIP。可按需指定 `win-x64`、`mac-arm64` 或 `mac-x64` 构建单架构包。已有 Electron 官方 ZIP 时，可用 `LILY_ELECTRON_ZIP_DIR` 指定所在目录。
+
+发布新版时，将打包生成的 `Lily-update.json` 与对应的安装包一起上传到同一条 GitHub Release。

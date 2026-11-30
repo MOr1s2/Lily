@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { DeepSeek, DeepSeekError, readReply, speechLines, userIssue } from '../src/main/deepseek.mjs';
 import { Observations } from '../src/main/observations.mjs';
-import { checkUpdate, downloadUpdate, UpdateCheckError } from '../src/main/updates.mjs';
+import { checkUpdate, downloadUpdate, UPDATE_MANIFEST_URL, UpdateCheckError } from '../src/main/updates.mjs';
 import { fetchGitHubUpdate } from '../src/main/update-http.mjs';
 import { fitCapture, RETENTION_MS } from '../src/shared/policy.mjs';
 import { VoiceActivity } from '../src/shared/vad.mjs';
@@ -123,8 +123,10 @@ test('the update check selects the Windows ZIP and prefers the Mac DMG', async (
     return { name, state: 'uploaded', size: 15, browser_download_url: `${root}/v0.1.10/${name}` };
   });
   const published = (tag, files = assets) => async (url, options) => {
-    assert.equal(url, 'https://api.github.com/repos/MOr1s2/Lily/releases/latest');
     assert.equal(options.credentials, 'omit');
+    if (url === UPDATE_MANIFEST_URL) return new Response(null, { status: 404 });
+    assert.equal(url, 'https://api.github.com/repos/MOr1s2/Lily/releases/latest');
+    assert.equal(options.redirect, 'error');
     return Response.json({ tag_name: tag, assets: files });
   };
   const windows = await checkUpdate('0.1.2', published('v0.1.10'), 'win32', 'x64');
@@ -141,6 +143,50 @@ test('the update check selects the Windows ZIP and prefers the Mac DMG', async (
   assert.deepEqual(await checkUpdate('0.1.2', published('v0.1.10'), 'win32', 'ia32'), { kind: 'unavailable', version: '0.1.10' });
   await assert.rejects(checkUpdate('0.1.2', async () => new Response(null, { status: 404 })), /无法获取/);
   await assert.rejects(checkUpdate('0.1.2', published('invalid')), /无法识别.*发布版本/);
+});
+
+test('the public release manifest can check for updates while the GitHub API is rate limited', async () => {
+  const tag = 'v0.1.10';
+  const root = `https://github.com/MOr1s2/Lily/releases/download/${tag}`;
+  const digest = `sha256:${'a'.repeat(64)}`;
+  const assets = ['win-x64.zip', 'mac-universal.zip', 'mac-universal.dmg'].map(target => ({
+    name: `Lily-0.1.10-${target}`, size: 15, digest, browser_download_url: 'https://example.com/installer',
+  }));
+  const requests = [];
+  const published = async (url, options) => {
+    requests.push(url);
+    if (url !== UPDATE_MANIFEST_URL) return new Response(null, { status: 429 });
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.redirect, 'follow');
+    return Response.json({ tag_name: tag, assets });
+  };
+  assert.equal(UPDATE_MANIFEST_URL, 'https://github.com/MOr1s2/Lily/releases/latest/download/Lily-update.json');
+  for (const [platform, arch, index] of [['win32', 'x64', 0], ['darwin', 'x64', 2], ['darwin', 'arm64', 2]]) {
+    const { name, size } = assets[index];
+    assert.deepEqual(await checkUpdate('0.1.7', published, platform, arch), {
+      kind: 'newer', version: '0.1.10', asset: { name, url: `${root}/${name}`, size, digest },
+    });
+  }
+  assert.deepEqual(await checkUpdate('0.1.10', published), { kind: 'current' });
+  assert.deepEqual(requests, Array(4).fill(UPDATE_MANIFEST_URL));
+});
+
+test('invalid release manifests fall back to the official GitHub API', async () => {
+  const name = 'Lily-0.1.10-win-x64.zip';
+  const url = `https://github.com/MOr1s2/Lily/releases/download/v0.1.10/${name}`;
+  const asset = { name, size: 15, state: 'uploaded', browser_download_url: url };
+  const api = 'https://api.github.com/repos/MOr1s2/Lily/releases/latest';
+  for (const digest of [undefined, 'invalid', [`sha256:${'a'.repeat(64)}`]]) {
+    const requests = [];
+    const fetcher = async address => {
+      requests.push(address);
+      return Response.json({ tag_name: 'v0.1.10', assets: [address === api ? asset : { ...asset, digest }] });
+    };
+    assert.deepEqual(await checkUpdate('0.1.7', fetcher, 'win32', 'x64'), {
+      kind: 'newer', version: '0.1.10', asset: { name, url, size: 15, digest: undefined },
+    });
+    assert.deepEqual(requests, [UPDATE_MANIFEST_URL, api]);
+  }
 });
 
 test('the update check distinguishes network failures and GitHub limits', async () => {

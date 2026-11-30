@@ -9,8 +9,12 @@ import { pipeline } from 'node:stream/promises';
 const RELEASE_API = 'https://api.github.com/repos/MOr1s2/Lily/releases/latest';
 const RELEASES = 'https://github.com/MOr1s2/Lily/releases';
 export const LATEST_RELEASE_PAGE = `${RELEASES}/latest`;
+export const UPDATE_MANIFEST_NAME = 'Lily-update.json';
+export const UPDATE_MANIFEST_URL = `${LATEST_RELEASE_PAGE}/download/${UPDATE_MANIFEST_NAME}`;
 const DOWNLOAD_ROOT = `${RELEASES}/download`;
 const UPDATE_CHECK_TIMEOUT_MS = 15_000;
+const UPDATE_MANIFEST_TIMEOUT_MS = 8_000;
+const SHA256_DIGEST = /^sha256:[a-f0-9]{64}$/i;
 const bundles = {
   'darwin-arm64': 'mac-universal',
   'darwin-x64': 'mac-universal',
@@ -25,12 +29,12 @@ function versionParts(tag) {
   return match.slice(1).map(Number);
 }
 
-async function fetchRelease(fetcher) {
-  const signal = AbortSignal.timeout(UPDATE_CHECK_TIMEOUT_MS);
+async function fetchRelease(fetcher, url, signal) {
+  const api = url === RELEASE_API;
   try {
-    const response = await fetcher(RELEASE_API, {
-      headers: { Accept: 'application/vnd.github+json' },
-      cache: 'no-store', credentials: 'omit', redirect: 'error', signal,
+    const response = await fetcher(url, {
+      headers: { Accept: api ? 'application/vnd.github+json' : 'application/json' },
+      cache: 'no-store', credentials: 'omit', redirect: api ? 'error' : 'follow', signal,
     });
     const { status, headers } = response;
     if (status === 429 || (status === 403 && (headers.get('x-ratelimit-remaining') === '0' || headers.has('retry-after')))) {
@@ -55,8 +59,35 @@ async function fetchRelease(fetcher) {
   }
 }
 
+function readManifest(manifest) {
+  const tag = manifest?.tag_name;
+  const assets = manifest?.assets;
+  if (typeof tag !== 'string' || !/^v\d+\.\d+\.\d+$/.test(tag) || !Array.isArray(assets) || !assets.length) {
+    throw new UpdateCheckError('无法读取 Lily 的发布清单。');
+  }
+  const prefix = `Lily-${tag.slice(1)}-`;
+  if (!assets.every(asset => typeof asset?.name === 'string' && asset.name.startsWith(prefix) &&
+      /^[a-z\d.-]+$/i.test(asset.name) && Number.isSafeInteger(asset.size) && asset.size > 0 &&
+      typeof asset.digest === 'string' && SHA256_DIGEST.test(asset.digest))) {
+    throw new UpdateCheckError('无法读取 Lily 的安装包校验信息。');
+  }
+  return { tag_name: tag, assets: assets.map(({ name, size, digest }) => ({
+    name, size, digest, state: 'uploaded', browser_download_url: `${DOWNLOAD_ROOT}/${tag}/${name}`,
+  })) };
+}
+
+async function latestRelease(fetcher) {
+  const deadline = AbortSignal.timeout(UPDATE_CHECK_TIMEOUT_MS);
+  try {
+    const manifestDeadline = AbortSignal.any([deadline, AbortSignal.timeout(UPDATE_MANIFEST_TIMEOUT_MS)]);
+    return readManifest(await fetchRelease(fetcher, UPDATE_MANIFEST_URL, manifestDeadline));
+  } catch {
+    return fetchRelease(fetcher, RELEASE_API, deadline);
+  }
+}
+
 export async function checkUpdate(current, fetcher, platform = process.platform, arch = process.arch) {
-  const release = await fetchRelease(fetcher);
+  const release = await latestRelease(fetcher);
   const installed = versionParts(current);
   const latest = versionParts(release?.tag_name);
   const difference = latest.map((part, index) => part - installed[index]).find(value => value !== 0) ?? 0;
@@ -71,7 +102,7 @@ export async function checkUpdate(current, fetcher, platform = process.platform,
     const url = `${DOWNLOAD_ROOT}/${release.tag_name}/${name}`;
     const match = release.assets.find(item =>
       item?.name === name && item.browser_download_url === url && item.state === 'uploaded' &&
-      Number.isSafeInteger(item.size) && item.size > 0 && (!item.digest || /^sha256:[a-f0-9]{64}$/i.test(item.digest)));
+      Number.isSafeInteger(item.size) && item.size > 0 && (!item.digest || (typeof item.digest === 'string' && SHA256_DIGEST.test(item.digest))));
     if (match) return { kind: 'newer', version, asset: { name, url, size: match.size, digest: match.digest } };
   }
   return { kind: 'unavailable', version };

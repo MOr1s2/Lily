@@ -1,14 +1,16 @@
 import { execFile } from 'node:child_process';
-import { createWriteStream } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createReadStream, createWriteStream } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { packager } from '@electron/packager';
 import archiver from 'archiver';
 import { mergeMacBundles } from './mac-universal.mjs';
+import { UPDATE_MANIFEST_NAME } from '../src/main/updates.mjs';
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -49,6 +51,7 @@ async function writeZip(bundle, target) {
     await rm(temporary, { force: true });
   }
   console.log(destination);
+  return destination;
 }
 
 async function writeDmg(bundle, target, work) {
@@ -62,6 +65,29 @@ async function writeDmg(bundle, target, work) {
   const temporary = join(output, `${name}.${process.pid}.tmp.dmg`);
   try {
     await run('hdiutil', ['create', '-volname', 'Lily', '-fs', 'HFS+', '-format', 'UDZO', '-srcfolder', contents, temporary]);
+    await rename(temporary, destination);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+  console.log(destination);
+  return destination;
+}
+
+async function writeUpdateManifest(archives) {
+  const assets = [];
+  for (const archive of archives) {
+    const hash = createHash('sha256');
+    let size = 0;
+    for await (const chunk of createReadStream(archive)) {
+      size += chunk.length;
+      hash.update(chunk);
+    }
+    assets.push({ name: basename(archive), size, digest: `sha256:${hash.digest('hex')}` });
+  }
+  const destination = join(output, UPDATE_MANIFEST_NAME);
+  const temporary = `${destination}.${process.pid}.tmp`;
+  try {
+    await writeFile(temporary, JSON.stringify({ tag_name: `v${manifest.version}`, assets }, null, 2) + '\n');
     await rename(temporary, destination);
   } finally {
     await rm(temporary, { force: true });
@@ -81,6 +107,7 @@ try {
     writeFile(join(staged, 'package.json'), JSON.stringify(manifest, null, 2) + '\n'),
   ]);
 
+  const archives = [];
   for (const target of requested) {
     const { platform, arch } = targets[target];
     const mac = platform === 'darwin';
@@ -106,9 +133,10 @@ try {
     }
     if (mac && macSigner) await run(macSigner, ['sign', join(bundle, 'Lily.app')], { maxBuffer: 4 * 1024 * 1024 });
     else if (mac && macHost) await run('codesign', ['--force', '--deep', '--sign', '-', join(bundle, 'Lily.app')]);
-    await writeZip(bundle, target);
-    if (mac && macHost) await writeDmg(bundle, target, work);
+    archives.push(await writeZip(bundle, target));
+    if (mac && macHost) archives.push(await writeDmg(bundle, target, work));
   }
+  await writeUpdateManifest(archives);
 } finally {
   await rm(work, { recursive: true, force: true });
 }
