@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ANALYSIS_INTERVAL_MS, CAPTURE_INTERVAL_MS, RETENTION_MS, SCREEN_HEIGHT, SCREEN_WIDTH } from '../shared/policy.mjs';
-import { DEEPSEEK_SETTINGS, DeepSeek, DeepSeekError, safeLink, speechLines, userIssue, userMessage } from './deepseek.mjs';
+import { DEEPSEEK_SETTINGS, DeepSeek, DeepSeekError, safeLink, speechLines, userIssue } from './deepseek.mjs';
 import { credentialFile, normalizeKey } from './credentials.mjs';
 import { Observations } from './observations.mjs';
 import { watchWindowsFullscreen } from './windows-fullscreen.mjs';
@@ -25,7 +25,7 @@ const state = {
   configured: false, micOn: false, micEpoch: 0, watchOn: false, watchEpoch: 0,
   sourceId: null, phase: 'idle', text: '', sources: [], issues: { key: missingKey },
 };
-let pet, settings, tray, vault, client, apiKey, turn, captureDisplay;
+let pet, settings, tray, vault, client, apiKey, connectionCheck, turn, captureDisplay;
 let fullscreen = false;
 let openingMic = false;
 let openingObservation = false;
@@ -67,6 +67,27 @@ function setIssue(area, issue) {
   if (issue) state.issues[area] = issue;
   else delete state.issues[area];
   return true;
+}
+
+function updateConnectionIssue(issue) {
+  connectionCheck?.abort();
+  connectionCheck = null;
+  return setIssue('connection', issue);
+}
+
+async function checkConnection() {
+  if (!client) return;
+  const request = new AbortController();
+  connectionCheck = request;
+  let issue = null;
+  try {
+    await client.test(request.signal);
+  } catch (error) {
+    issue = userIssue(error);
+  }
+  if (connectionCheck !== request) return;
+  connectionCheck = null;
+  if (setIssue('connection', issue)) publish();
 }
 
 function refreshPermissions() {
@@ -184,7 +205,8 @@ async function analyzeScreen() {
     if (summary) observationUpdates.emit('updated');
     if (at >= lastObservationResult) {
       lastObservationResult = at;
-      if (setIssue('observation', null)) publish();
+      const observationCleared = setIssue('observation', null);
+      if (updateConnectionIssue(null) || observationCleared) publish();
     }
   } catch (error) {
     if (!analyses.has(request) || at < lastObservationResult) return;
@@ -252,6 +274,8 @@ async function submitVoice(epoch, value) {
   publish();
   try {
     const question = await job.api.transcribe(wav, job.abort.signal);
+    if (turn !== job) return null;
+    if (updateConnectionIssue(null)) publish();
     if (!question) {
       finishReply(job, { level: 'green', message: '没有听清，请再说一次。' });
       return null;
@@ -290,7 +314,10 @@ async function replyAudio(id, index) {
   try {
     return await job.audio.get(index);
   } catch (error) {
-    if (turn === job) job.audioError = userIssue(error);
+    if (turn === job) {
+      job.audioError = userIssue(error);
+      if (setIssue('voice', job.audioError)) publish();
+    }
     return null;
   }
 }
@@ -299,6 +326,7 @@ function replyPlaying(id, index) {
   if (turn?.id !== id || index !== turn.last + 1 || !turn.sentences?.[index]) return false;
   turn.last = index;
   turn.audio.delete(index - 1);
+  if (!turn.audioError) setIssue('voice', null);
   state.phase = 'speaking';
   state.text = turn.sentences[index];
   state.sources = turn.sources;
@@ -468,12 +496,17 @@ function wireIPC() {
   });
   handle('open-settings', showSettings);
   handle('test-key', async candidate => {
+    let testedClient;
     try {
       const key = candidate ? normalizeKey(candidate) : apiKey;
       if (!key) throw new DeepSeekError('请先输入 DeepSeek API Key。');
-      await new DeepSeek(key, net.fetch).test();
+      testedClient = key === apiKey ? client : null;
+      await (testedClient ?? new DeepSeek(key, net.fetch)).test();
+      if (testedClient && testedClient === client && updateConnectionIssue(null)) publish();
     } catch (error) {
-      throw new Error(error instanceof DeepSeekError ? error.message : userMessage(error));
+      const issue = userIssue(error);
+      if (testedClient && testedClient === client && updateConnectionIssue(issue)) publish();
+      throw new Error(issue.message);
     }
   }, 'settings');
   const updateKey = async value => {
@@ -483,6 +516,7 @@ function wireIPC() {
       const key = value === null ? null : normalizeKey(value);
       if (key) await vault.save(key);
       else await vault.remove();
+      updateConnectionIssue(null);
       stopMic();
       stopObservation();
       finishReply(turn);
@@ -493,6 +527,7 @@ function wireIPC() {
       setIssue('key', client ? null : missingKey);
       setIssue('voice', null);
       publish();
+      void checkConnection();
     } finally {
       credentialChange = false;
     }
@@ -557,6 +592,7 @@ async function start() {
     refreshPermissions();
   }, CAPTURE_INTERVAL_MS);
   publish();
+  void checkConnection();
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -567,6 +603,7 @@ else {
   app.on('before-quit', () => {
     for (const id of [watchTimer, windowTimer, pruneTimer, moveTimer]) clearTimeout(id);
     stopFullscreen?.();
+    updateConnectionIssue(null);
     for (const request of analyses) request.abort();
     turn?.abort.abort();
     observations.clear();
