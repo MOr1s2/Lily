@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -51,6 +51,24 @@ async function writeZip(bundle, target) {
   console.log(destination);
 }
 
+async function writeDmg(bundle, target, work) {
+  const contents = await mkdtemp(join(work, 'disk-image-'));
+  await Promise.all([
+    cp(join(bundle, 'Lily.app'), join(contents, 'Lily.app'), { recursive: true, verbatimSymlinks: true }),
+    symlink('/Applications', join(contents, 'Applications')),
+  ]);
+  const name = `Lily-${manifest.version}-${target}`;
+  const destination = join(output, `${name}.dmg`);
+  const temporary = join(output, `${name}.${process.pid}.tmp.dmg`);
+  try {
+    await run('hdiutil', ['create', '-volname', 'Lily', '-fs', 'HFS+', '-format', 'UDZO', '-srcfolder', contents, temporary]);
+    await rename(temporary, destination);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+  console.log(destination);
+}
+
 const work = await mkdtemp(join(tmpdir(), 'lily-package-'));
 try {
   const staged = join(work, 'app');
@@ -89,6 +107,7 @@ try {
     if (mac && macSigner) await run(macSigner, ['sign', join(bundle, 'Lily.app')], { maxBuffer: 4 * 1024 * 1024 });
     else if (mac && macHost) await run('codesign', ['--force', '--deep', '--sign', '-', join(bundle, 'Lily.app')]);
     await writeZip(bundle, target);
+    if (mac && macHost) await writeDmg(bundle, target, work);
   }
 } finally {
   await rm(work, { recursive: true, force: true });

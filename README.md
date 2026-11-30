@@ -4,12 +4,12 @@
 
 ## 开始使用
 
-1. 解压你所在平台的 ZIP。Windows 运行 `Lily.exe`。macOS 打开 `Lily.app`。macOS 包使用临时签名，首次启动如遇系统拦截，可在「系统设置 → 隐私与安全性」允许打开。
+1. Windows 解压 ZIP 后运行 `Lily.exe`。macOS 双击 DMG，在访达中将 `Lily.app` 拖到「应用程序」，然后从「应用程序」中打开。macOS 包使用临时签名，首次启动如遇系统拦截，可在「系统设置 → 隐私与安全性」允许打开。
 2. 将光标移动到 Lily 身上或气泡上。下方会浮出状态灯、麦克风、眼睛和设置，光标移开约 1.5 秒后收起。触屏可轻点 Lily 显示控制栏。使用鼠标拖动 Lily 可调整位置。
 3. 点击齿轮，填写 DeepSeek API Key。可先测试连接，再保存。密钥由系统加密保存在本机。
 4. 点击麦克风开始听，直接说话，停顿后 Lily 会用 Stella 女声回答。思考时气泡显示三个点，随后逐句显示播报内容。涉及联网查询时可点击气泡里的来源。空闲时收起气泡。
 5. 点击眼睛开启桌宠所在显示器的全屏观察。macOS 首次需要在系统设置中授权屏幕录制和麦克风。按系统提示重开应用后，再点击对应图标。
-6. 打开设置里的「检查更新」查看最新版本。有新版本时点击「下载更新」，对应系统的 ZIP 会保存到系统下载文件夹。
+6. 打开设置里的「检查更新」查看最新版本。有新版本时点击「下载更新」，安装包会保存到系统下载文件夹。macOS 优先使用 DMG，Windows 使用 ZIP。
 
 macOS 升级到 Lily 后如遇到密钥或权限提示，请在设置中重新保存 API Key，并在系统设置中授权对应权限。
 
@@ -30,4 +30,4 @@ npm test
 npm run package
 ```
 
-需要 Node.js 22.12 或以上。打包结果在 `dist/`。在 macOS 上可运行 `npm run package -- mac-universal` 构建通用包并进行临时签名。在其他系统上构建通用包时，用 `LILY_MAC_CODESIGN` 指定 `rcodesign` 可执行文件。可按需指定 `win-x64`、`mac-arm64` 或 `mac-x64` 构建单架构包。已有 Electron 官方 ZIP 时，可用 `LILY_ELECTRON_ZIP_DIR` 指定所在目录。
+需要 Node.js 22.12 或以上。打包结果在 `dist/`。在 macOS 上运行 `npm run package -- mac-universal` 会生成临时签名的通用 DMG 和供旧版应用内更新使用的 ZIP。其他系统可以用 `LILY_MAC_CODESIGN` 指定 `rcodesign` 来构建 macOS 通用 ZIP。可按需指定 `win-x64`、`mac-arm64` 或 `mac-x64` 构建单架构包。已有 Electron 官方 ZIP 时，可用 `LILY_ELECTRON_ZIP_DIR` 指定所在目录。

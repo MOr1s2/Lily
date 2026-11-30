@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { constants, createWriteStream } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, extname, join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
@@ -34,20 +34,25 @@ export async function checkUpdate(current, fetcher, platform = process.platform,
 
   const version = latest.join('.');
   const target = bundles[`${platform}-${arch}`];
-  const name = `Lily-${version}-${target}.zip`;
-  const url = `${DOWNLOAD_ROOT}/${release.tag_name}/${name}`;
-  const match = target && Array.isArray(release.assets) && release.assets.find(item =>
-    item.name === name && item.browser_download_url === url && item.state === 'uploaded' &&
-    Number.isSafeInteger(item.size) && item.size > 0);
-  const digest = match?.digest;
-  if (!match || (digest && !/^sha256:[a-f0-9]{64}$/i.test(digest))) return { kind: 'unavailable', version };
-  return { kind: 'newer', version, asset: { name, url, size: match.size, digest } };
+  if (!target || !Array.isArray(release.assets)) return { kind: 'unavailable', version };
+  const formats = platform === 'darwin' ? ['dmg', 'zip'] : ['zip'];
+  for (const format of formats) {
+    const name = `Lily-${version}-${target}.${format}`;
+    const url = `${DOWNLOAD_ROOT}/${release.tag_name}/${name}`;
+    const match = release.assets.find(item =>
+      item?.name === name && item.browser_download_url === url && item.state === 'uploaded' &&
+      Number.isSafeInteger(item.size) && item.size > 0 && (!item.digest || /^sha256:[a-f0-9]{64}$/i.test(item.digest)));
+    if (match) return { kind: 'newer', version, asset: { name, url, size: match.size, digest: match.digest } };
+  }
+  return { kind: 'unavailable', version };
 }
 
 async function saveArchive(path, directory, archive) {
   await mkdir(directory, { recursive: true });
+  const extension = extname(archive);
+  const stem = basename(archive, extension);
   for (let index = 0; ; index++) {
-    const filename = index ? `${basename(archive, '.zip')} (${index}).zip` : archive;
+    const filename = index ? `${stem} (${index})${extension}` : archive;
     try {
       await copyFile(path, join(directory, filename), constants.COPYFILE_EXCL);
       return filename;
@@ -59,7 +64,7 @@ async function saveArchive(path, directory, archive) {
 
 export async function downloadUpdate(asset, directory, fetcher, signal, onProgress) {
   const work = await mkdtemp(join(tmpdir(), 'lily-update-'));
-  const path = join(work, 'download.zip');
+  const path = join(work, 'download.part');
   const stalled = new AbortController();
   const timer = setTimeout(() => stalled.abort(new Error('下载超时，请重试。')), 60_000);
   const activeSignal = signal ? AbortSignal.any([signal, stalled.signal]) : stalled.signal;

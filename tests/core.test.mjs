@@ -115,24 +115,26 @@ test('timeouts, rate limits and invalid synthesized audio have distinct status c
   });
 });
 
-test('the update check compares numeric versions and selects the published platform archive', async () => {
+test('the update check selects the Windows ZIP and prefers the Mac DMG', async () => {
   const root = 'https://github.com/MOr1s2/Lily/releases/download';
-  const assets = ['win-x64', 'mac-universal'].map(target => {
-    const name = `Lily-0.1.10-${target}.zip`;
+  const assets = ['win-x64.zip', 'mac-universal.zip', 'mac-universal.dmg'].map(target => {
+    const name = `Lily-0.1.10-${target}`;
     return { name, state: 'uploaded', size: 15, browser_download_url: `${root}/v0.1.10/${name}` };
   });
-  const published = tag => async (url, options) => {
+  const published = (tag, files = assets) => async (url, options) => {
     assert.equal(url, 'https://api.github.com/repos/MOr1s2/Lily/releases/latest');
     assert.equal(options.credentials, 'omit');
-    return Response.json({ tag_name: tag, assets });
+    return Response.json({ tag_name: tag, assets: files });
   };
   const windows = await checkUpdate('0.1.2', published('v0.1.10'), 'win32', 'x64');
   assert.equal(windows.kind, 'newer');
   assert.equal(windows.asset.url, assets[0].browser_download_url);
   for (const arch of ['arm64', 'x64']) {
     const mac = await checkUpdate('0.1.2', published('v0.1.10'), 'darwin', arch);
-    assert.equal(mac.asset.url, assets[1].browser_download_url);
+    assert.equal(mac.asset.url, assets[2].browser_download_url);
   }
+  const fallback = await checkUpdate('0.1.2', published('v0.1.10', assets.slice(0, 2)), 'darwin', 'arm64');
+  assert.equal(fallback.asset.url, assets[1].browser_download_url);
   assert.deepEqual(await checkUpdate('0.1.2', published('v0.1.2')), { kind: 'current' });
   assert.deepEqual(await checkUpdate('0.1.2', published('v0.1.1')), { kind: 'current' });
   assert.deepEqual(await checkUpdate('0.1.2', published('v0.1.10'), 'win32', 'ia32'), { kind: 'unavailable', version: '0.1.10' });
@@ -140,18 +142,18 @@ test('the update check compares numeric versions and selects the published platf
   await assert.rejects(checkUpdate('0.1.2', published('invalid')), /无法识别发布版本/);
 });
 
-test('an update download verifies the archive and preserves existing downloads', async t => {
+test('an update download verifies the file and preserves existing downloads and the DMG extension', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'lily-update-test-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const payload = Buffer.from('test archive');
   const asset = {
-    name: 'Lily-0.1.10-win-x64.zip', url: 'https://github.com/MOr1s2/Lily/releases/download/v0.1.10/Lily-0.1.10-win-x64.zip',
+    name: 'Lily-0.1.10-mac-universal.dmg', url: 'https://github.com/MOr1s2/Lily/releases/download/v0.1.10/Lily-0.1.10-mac-universal.dmg',
     size: payload.length, digest: `sha256:${createHash('sha256').update(payload).digest('hex')}`,
   };
   await writeFile(join(directory, asset.name), 'existing download');
   const progress = [];
   const filename = await downloadUpdate(asset, directory, async () => new Response(payload), undefined, value => progress.push(value));
-  assert.equal(filename, 'Lily-0.1.10-win-x64 (1).zip');
+  assert.equal(filename, 'Lily-0.1.10-mac-universal (1).dmg');
   assert.equal(await readFile(join(directory, asset.name), 'utf8'), 'existing download');
   assert.deepEqual(await readFile(join(directory, filename)), payload);
   assert.equal(progress.at(-1), 100);
