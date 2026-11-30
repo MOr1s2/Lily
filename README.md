@@ -1,6 +1,6 @@
 # 栗栗桌宠
 
-支持 Windows 10/11 x64 和 macOS 13 及以上。macOS 分为 Apple 芯片版和 Intel 版。
+支持 Windows 10/11 x64 和 macOS 13 及以上。macOS Universal 版同时支持 Apple 芯片与 Intel 芯片。
 
 ## 开始使用
 
@@ -25,4 +25,4 @@ npm test
 npm run package
 ```
 
-需要 Node.js 22.12 或以上。打包结果在 `dist/`。也可以只构建一个目标，如 `npm run package -- mac-arm64`。已有 Electron 官方 ZIP 时，可用 `LILI_ELECTRON_ZIP_DIR` 指定所在目录。macOS 本机构建会执行临时签名。跨平台打包时可用 `LILI_MAC_CODESIGN` 指定 `rcodesign` 路径。
+需要 Node.js 22.12 或以上。打包结果在 `dist/`。在 macOS 上可运行 `npm run package -- mac-universal` 构建通用包并进行临时签名。在其他系统上构建通用包时，用 `LILI_MAC_CODESIGN` 指定 `rcodesign` 可执行文件。可按需指定 `win-x64`、`mac-arm64` 或 `mac-x64` 构建单架构包。已有 Electron 官方 ZIP 时，可用 `LILI_ELECTRON_ZIP_DIR` 指定所在目录。
