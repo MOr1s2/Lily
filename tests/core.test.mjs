@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { DeepSeek, DeepSeekError, readReply, speechLines, userIssue } from '../src/main/deepseek.mjs';
 import { Observations } from '../src/main/observations.mjs';
-import { checkUpdate, downloadUpdate } from '../src/main/updates.mjs';
+import { checkUpdate, downloadUpdate, UpdateCheckError } from '../src/main/updates.mjs';
 import { fitCapture, RETENTION_MS } from '../src/shared/policy.mjs';
 import { VoiceActivity } from '../src/shared/vad.mjs';
 
@@ -139,7 +139,23 @@ test('the update check selects the Windows ZIP and prefers the Mac DMG', async (
   assert.deepEqual(await checkUpdate('0.1.2', published('v0.1.1')), { kind: 'current' });
   assert.deepEqual(await checkUpdate('0.1.2', published('v0.1.10'), 'win32', 'ia32'), { kind: 'unavailable', version: '0.1.10' });
   await assert.rejects(checkUpdate('0.1.2', async () => new Response(null, { status: 404 })), /无法获取/);
-  await assert.rejects(checkUpdate('0.1.2', published('invalid')), /无法识别发布版本/);
+  await assert.rejects(checkUpdate('0.1.2', published('invalid')), /无法识别.*发布版本/);
+});
+
+test('the update check distinguishes network failures and GitHub limits', async () => {
+  const fail = error => async () => { throw error; };
+  for (const [fetcher, message] of [
+    [fail(new DOMException('deadline', 'TimeoutError')), /连接 GitHub 超时/],
+    [fail(new Error('net::ERR_CERT_AUTHORITY_INVALID')), /无法验证 GitHub 的 HTTPS 证书/],
+    [fail(new Error('net::ERR_PROXY_CONNECTION_FAILED')), /无法通过当前代理/],
+    [fail(new Error('net::ERR_NAME_NOT_RESOLVED')), /无法连接 GitHub/],
+    [async () => new Response(null, { status: 403, headers: { 'X-RateLimit-Remaining': '0' } }), /限制了检查更新的频率/],
+    [async () => new Response(null, { status: 429 }), /限制了检查更新的频率/],
+    [async () => new Response(null, { status: 503 }), /HTTP 503/],
+    [async () => new Response('<html>'), /发布信息无法读取/],
+  ]) {
+    await assert.rejects(checkUpdate('0.1.4', fetcher), { constructor: UpdateCheckError, message });
+  }
 });
 
 test('an update download verifies the file and preserves existing downloads and the DMG extension', async t => {

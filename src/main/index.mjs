@@ -9,7 +9,7 @@ import { ANALYSIS_INTERVAL_MS, CAPTURE_INTERVAL_MS, RETENTION_MS, SCREEN_HEIGHT,
 import { DEEPSEEK_SETTINGS, DeepSeek, DeepSeekError, safeLink, speechLines, userIssue } from './deepseek.mjs';
 import { credentialFile, normalizeKey } from './credentials.mjs';
 import { Observations } from './observations.mjs';
-import { checkUpdate, downloadUpdate } from './updates.mjs';
+import { checkUpdate, downloadUpdate, UpdateCheckError } from './updates.mjs';
 import { watchWindowsFullscreen } from './windows-fullscreen.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -585,13 +585,16 @@ function wireIPC() {
   handle('forget-key', () => updateKey(null), 'settings');
   handle('key-page', () => shell.openExternal(DEEPSEEK_SETTINGS), 'settings');
   handle('check-update', async () => {
-    if (checkingUpdate || updateDownload) throw new Error('正在检查或下载更新。');
+    if (checkingUpdate || updateDownload) return { kind: 'error', message: '正在检查或下载更新。' };
     checkingUpdate = true;
     updateAsset = null;
     try {
       const { asset, ...result } = await checkUpdate(state.version, net.fetch);
       updateAsset = asset;
       return result;
+    } catch (error) {
+      if (error instanceof UpdateCheckError) return { kind: 'error', message: error.message };
+      throw error;
     } finally {
       checkingUpdate = false;
     }

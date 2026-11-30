@@ -8,27 +8,55 @@ import { pipeline } from 'node:stream/promises';
 
 const RELEASE_API = 'https://api.github.com/repos/MOr1s2/Lily/releases/latest';
 const DOWNLOAD_ROOT = 'https://github.com/MOr1s2/Lily/releases/download';
+const UPDATE_CHECK_TIMEOUT_MS = 15_000;
 const bundles = {
   'darwin-arm64': 'mac-universal',
   'darwin-x64': 'mac-universal',
   'win32-x64': 'win-x64',
 };
 
+export class UpdateCheckError extends Error {}
+
 function versionParts(tag) {
   const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(tag);
-  if (!match) throw new Error('无法识别发布版本。');
+  if (!match) throw new UpdateCheckError('无法识别 GitHub 返回的发布版本。');
   return match.slice(1).map(Number);
 }
 
+async function fetchRelease(fetcher) {
+  const signal = AbortSignal.timeout(UPDATE_CHECK_TIMEOUT_MS);
+  try {
+    const response = await fetcher(RELEASE_API, {
+      headers: { Accept: 'application/vnd.github+json' },
+      cache: 'no-store', credentials: 'omit', redirect: 'error', signal,
+    });
+    const { status, headers } = response;
+    if (status === 429 || (status === 403 && (headers.get('x-ratelimit-remaining') === '0' || headers.has('retry-after')))) {
+      throw new UpdateCheckError('GitHub 暂时限制了检查更新的频率，请稍后再试。');
+    }
+    if (!response.ok) throw new UpdateCheckError(`无法获取 GitHub 最新发布（HTTP ${status}）。`);
+    return await response.json();
+  } catch (error) {
+    if (error instanceof UpdateCheckError) throw error;
+    const code = error?.message ?? '';
+    let message = '无法连接 GitHub，请检查网络后再试。';
+    if (signal.aborted || error?.name === 'TimeoutError' || /\bERR_(?:CONNECTION_)?TIMED_OUT\b/.test(code)) {
+      message = '连接 GitHub 超时，请稍后再试。';
+    } else if (/\bERR_CERT_/.test(code)) {
+      message = '无法验证 GitHub 的 HTTPS 证书，请检查系统时间或网络代理。';
+    } else if (/\bERR_(?:PROXY_|TUNNEL_)/.test(code)) {
+      message = '无法通过当前代理连接 GitHub，请检查代理设置。';
+    } else if (error instanceof SyntaxError) {
+      message = 'GitHub 返回的发布信息无法读取，请稍后再试。';
+    }
+    throw new UpdateCheckError(message, { cause: error });
+  }
+}
+
 export async function checkUpdate(current, fetcher, platform = process.platform, arch = process.arch) {
-  const response = await fetcher(RELEASE_API, {
-    headers: { Accept: 'application/vnd.github+json' },
-    cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(6000),
-  });
-  if (!response.ok) throw new Error('无法获取 GitHub 最新发布。');
-  const release = await response.json();
+  const release = await fetchRelease(fetcher);
   const installed = versionParts(current);
-  const latest = versionParts(release.tag_name);
+  const latest = versionParts(release?.tag_name);
   const difference = latest.map((part, index) => part - installed[index]).find(value => value !== 0) ?? 0;
   if (difference <= 0) return { kind: 'current' };
 

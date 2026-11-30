@@ -97,6 +97,7 @@ update.addEventListener('click', async () => {
       setUpdateFeedback(`发现新版本 v${result.version}。`, 'ok');
       download.hidden = false;
     } else if (result.kind === 'current') setUpdateFeedback('当前已是最新版本。', 'ok');
+    else if (result.kind === 'error') setUpdateFeedback(result.message, 'error');
     else setUpdateFeedback(`发现 v${result.version}，适用于当前系统的安装包暂不可用。`);
   } catch {
     setUpdateFeedback('暂时无法检查更新，请稍后再试。', 'error');
