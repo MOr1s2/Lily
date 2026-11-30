@@ -57,8 +57,12 @@
         <h2 id="version-heading">版本</h2>
         <p id="app-version" class="note"></p>
       </div>
-      <button id="check-update" type="button">检查更新</button>
+      <div class="update-actions">
+        <button id="check-update" type="button">检查更新</button>
+        <button id="download-update" type="button" hidden>下载更新</button>
+      </div>
       <p id="update-feedback" class="feedback" role="status" hidden></p>
+      <progress id="update-progress" max="100" value="0" aria-label="更新下载进度" hidden></progress>
     </section>
   </main>
 </body>

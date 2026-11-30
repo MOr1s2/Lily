@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { DeepSeek, DeepSeekError, readReply, speechLines, userIssue } from '../src/main/deepseek.mjs';
 import { Observations } from '../src/main/observations.mjs';
-import { checkUpdate } from '../src/main/updates.mjs';
+import { checkUpdate, downloadUpdate } from '../src/main/updates.mjs';
 import { fitCapture, RETENTION_MS } from '../src/shared/policy.mjs';
 import { VoiceActivity } from '../src/shared/vad.mjs';
 
@@ -111,15 +115,46 @@ test('timeouts, rate limits and invalid synthesized audio have distinct status c
   });
 });
 
-test('the update check compares numeric versions and opens private releases in the browser', async () => {
+test('the update check compares numeric versions and selects the published platform archive', async () => {
+  const root = 'https://github.com/MOr1s2/Lily/releases/download';
+  const assets = ['win-x64', 'mac-universal'].map(target => {
+    const name = `Lily-0.1.10-${target}.zip`;
+    return { name, state: 'uploaded', size: 15, browser_download_url: `${root}/v0.1.10/${name}` };
+  });
   const published = tag => async (url, options) => {
     assert.equal(url, 'https://api.github.com/repos/MOr1s2/Lily/releases/latest');
     assert.equal(options.credentials, 'omit');
-    return Response.json({ tag_name: tag });
+    return Response.json({ tag_name: tag, assets });
   };
-  assert.deepEqual(await checkUpdate('0.1.2', published('v0.1.10')), { kind: 'newer', version: '0.1.10' });
+  const windows = await checkUpdate('0.1.2', published('v0.1.10'), 'win32', 'x64');
+  assert.equal(windows.kind, 'newer');
+  assert.equal(windows.asset.url, assets[0].browser_download_url);
+  for (const arch of ['arm64', 'x64']) {
+    const mac = await checkUpdate('0.1.2', published('v0.1.10'), 'darwin', arch);
+    assert.equal(mac.asset.url, assets[1].browser_download_url);
+  }
   assert.deepEqual(await checkUpdate('0.1.2', published('v0.1.2')), { kind: 'current' });
   assert.deepEqual(await checkUpdate('0.1.2', published('v0.1.1')), { kind: 'current' });
-  assert.deepEqual(await checkUpdate('0.1.2', async () => new Response(null, { status: 404 })), { kind: 'browser' });
+  assert.deepEqual(await checkUpdate('0.1.2', published('v0.1.10'), 'win32', 'ia32'), { kind: 'unavailable', version: '0.1.10' });
+  await assert.rejects(checkUpdate('0.1.2', async () => new Response(null, { status: 404 })), /无法获取/);
   await assert.rejects(checkUpdate('0.1.2', published('invalid')), /无法识别发布版本/);
+});
+
+test('an update download verifies the archive and preserves existing downloads', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'lily-update-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const payload = Buffer.from('test archive');
+  const asset = {
+    name: 'Lily-0.1.10-win-x64.zip', url: 'https://github.com/MOr1s2/Lily/releases/download/v0.1.10/Lily-0.1.10-win-x64.zip',
+    size: payload.length, digest: `sha256:${createHash('sha256').update(payload).digest('hex')}`,
+  };
+  await writeFile(join(directory, asset.name), 'existing download');
+  const progress = [];
+  const filename = await downloadUpdate(asset, directory, async () => new Response(payload), undefined, value => progress.push(value));
+  assert.equal(filename, 'Lily-0.1.10-win-x64 (1).zip');
+  assert.equal(await readFile(join(directory, asset.name), 'utf8'), 'existing download');
+  assert.deepEqual(await readFile(join(directory, filename)), payload);
+  assert.equal(progress.at(-1), 100);
+  await assert.rejects(downloadUpdate(asset, directory, async () => new Response(Buffer.alloc(payload.length))), /校验失败/);
+  assert.deepEqual((await readdir(directory)).sort(), [filename, asset.name].sort());
 });

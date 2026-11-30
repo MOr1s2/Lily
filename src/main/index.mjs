@@ -9,7 +9,7 @@ import { ANALYSIS_INTERVAL_MS, CAPTURE_INTERVAL_MS, RETENTION_MS, SCREEN_HEIGHT,
 import { DEEPSEEK_SETTINGS, DeepSeek, DeepSeekError, safeLink, speechLines, userIssue } from './deepseek.mjs';
 import { credentialFile, normalizeKey } from './credentials.mjs';
 import { Observations } from './observations.mjs';
-import { checkUpdate, LATEST_RELEASE_PAGE } from './updates.mjs';
+import { checkUpdate, downloadUpdate } from './updates.mjs';
 import { watchWindowsFullscreen } from './windows-fullscreen.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -33,6 +33,8 @@ let fullscreen = false;
 let openingMic = false;
 let openingObservation = false;
 let credentialChange = false;
+let updateAsset, updateDownload;
+let checkingUpdate = false;
 let replyId = 0;
 let watchTimer, windowTimer, pruneTimer, moveTimer, stopFullscreen;
 let panelSignature, ignored, drag;
@@ -549,9 +551,31 @@ function wireIPC() {
   handle('forget-key', () => updateKey(null), 'settings');
   handle('key-page', () => shell.openExternal(DEEPSEEK_SETTINGS), 'settings');
   handle('check-update', async () => {
-    const result = await checkUpdate(state.version, net.fetch);
-    if (result.kind !== 'current') await shell.openExternal(LATEST_RELEASE_PAGE);
-    return result;
+    if (checkingUpdate || updateDownload) throw new Error('正在检查或下载更新。');
+    checkingUpdate = true;
+    updateAsset = null;
+    try {
+      const { asset, ...result } = await checkUpdate(state.version, net.fetch);
+      updateAsset = asset;
+      return result;
+    } finally {
+      checkingUpdate = false;
+    }
+  }, 'settings');
+  handle('download-update', async () => {
+    if (!updateAsset || updateDownload) throw new Error('更新正在下载或暂不可用。');
+    const controller = new AbortController();
+    const window = settings;
+    updateDownload = controller;
+    try {
+      return await downloadUpdate(updateAsset, app.getPath('downloads'), net.fetch, controller.signal, progress => {
+        if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+          window.webContents.send('lily:update-progress', progress);
+        }
+      });
+    } finally {
+      updateDownload = null;
+    }
   }, 'settings');
   handle('citation', url => {
     const link = safeLink(url);
@@ -622,6 +646,7 @@ else {
     for (const id of [watchTimer, windowTimer, pruneTimer, moveTimer]) clearTimeout(id);
     stopFullscreen?.();
     updateConnectionIssue(null);
+    updateDownload?.abort();
     for (const request of analyses) request.abort();
     turn?.abort.abort();
     observations.clear();

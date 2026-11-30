@@ -24,6 +24,10 @@ contextBridge.exposeInMainWorld('lily', {
   testKey: key => invoke('test-key', key),
   openKeyPage: () => invoke('key-page'),
   checkUpdate: () => invoke('check-update'),
+  downloadUpdate: () => invoke('download-update'),
+  onUpdateProgress: callback => {
+    ipcRenderer.on('lily:update-progress', (_event, progress) => callback(progress));
+  },
   openCitation: url => invoke('citation', url),
   hitRegions: regions => ipcRenderer.send('lily:regions', regions),
   drag: start => ipcRenderer.send('lily:drag', start),

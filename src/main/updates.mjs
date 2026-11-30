@@ -1,5 +1,18 @@
+import { createHash } from 'node:crypto';
+import { constants, createWriteStream } from 'node:fs';
+import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+
 const RELEASE_API = 'https://api.github.com/repos/MOr1s2/Lily/releases/latest';
-export const LATEST_RELEASE_PAGE = 'https://github.com/MOr1s2/Lily/releases/latest';
+const DOWNLOAD_ROOT = 'https://github.com/MOr1s2/Lily/releases/download';
+const bundles = {
+  'darwin-arm64': 'mac-universal',
+  'darwin-x64': 'mac-universal',
+  'win32-x64': 'win-x64',
+};
 
 function versionParts(tag) {
   const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(tag);
@@ -7,16 +20,79 @@ function versionParts(tag) {
   return match.slice(1).map(Number);
 }
 
-export async function checkUpdate(current, fetcher) {
+export async function checkUpdate(current, fetcher, platform = process.platform, arch = process.arch) {
   const response = await fetcher(RELEASE_API, {
     headers: { Accept: 'application/vnd.github+json' },
     cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(6000),
   });
-  if ([401, 403, 404].includes(response.status)) return { kind: 'browser' };
   if (!response.ok) throw new Error('无法获取 GitHub 最新发布。');
   const release = await response.json();
   const installed = versionParts(current);
   const latest = versionParts(release.tag_name);
-  const difference = latest.map((part, index) => part - installed[index]).find(value => value !== 0);
-  return difference > 0 ? { kind: 'newer', version: latest.join('.') } : { kind: 'current' };
+  const difference = latest.map((part, index) => part - installed[index]).find(value => value !== 0) ?? 0;
+  if (difference <= 0) return { kind: 'current' };
+
+  const version = latest.join('.');
+  const target = bundles[`${platform}-${arch}`];
+  const name = `Lily-${version}-${target}.zip`;
+  const url = `${DOWNLOAD_ROOT}/${release.tag_name}/${name}`;
+  const match = target && Array.isArray(release.assets) && release.assets.find(item =>
+    item.name === name && item.browser_download_url === url && item.state === 'uploaded' &&
+    Number.isSafeInteger(item.size) && item.size > 0);
+  const digest = match?.digest;
+  if (!match || (digest && !/^sha256:[a-f0-9]{64}$/i.test(digest))) return { kind: 'unavailable', version };
+  return { kind: 'newer', version, asset: { name, url, size: match.size, digest } };
+}
+
+async function saveArchive(path, directory, archive) {
+  await mkdir(directory, { recursive: true });
+  for (let index = 0; ; index++) {
+    const filename = index ? `${basename(archive, '.zip')} (${index}).zip` : archive;
+    try {
+      await copyFile(path, join(directory, filename), constants.COPYFILE_EXCL);
+      return filename;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+  }
+}
+
+export async function downloadUpdate(asset, directory, fetcher, signal, onProgress) {
+  const work = await mkdtemp(join(tmpdir(), 'lily-update-'));
+  const path = join(work, 'download.zip');
+  const stalled = new AbortController();
+  const timer = setTimeout(() => stalled.abort(new Error('下载超时，请重试。')), 60_000);
+  const activeSignal = signal ? AbortSignal.any([signal, stalled.signal]) : stalled.signal;
+  let bytes = 0;
+  let progress = 0;
+  const hash = createHash('sha256');
+  try {
+    const response = await fetcher(asset.url, { credentials: 'omit', redirect: 'follow', signal: activeSignal });
+    if (!response.ok || !response.body) throw new Error('下载更新失败，请重试。');
+    const meter = new Transform({ transform(chunk, _encoding, done) {
+      timer.refresh();
+      bytes += chunk.length;
+      if (bytes > asset.size) return done(new Error('下载文件大小与发布记录不符。'));
+      hash.update(chunk);
+      const percent = Math.min(99, Math.floor(bytes * 100 / asset.size));
+      if (percent > progress) {
+        progress = percent;
+        onProgress?.(progress);
+      }
+      done(null, chunk);
+    } });
+    await pipeline(Readable.fromWeb(response.body), meter, createWriteStream(path), { signal: activeSignal });
+    clearTimeout(timer);
+    if (bytes !== asset.size) throw new Error('下载不完整，请重试。');
+    if (asset.digest && `sha256:${hash.digest('hex')}` !== asset.digest.toLowerCase()) {
+      throw new Error('下载文件校验失败，请重试。');
+    }
+    activeSignal.throwIfAborted();
+    const filename = await saveArchive(path, directory, asset.name);
+    onProgress?.(100);
+    return filename;
+  } finally {
+    clearTimeout(timer);
+    await rm(work, { recursive: true, force: true });
+  }
 }

@@ -34,7 +34,10 @@ button:hover:enabled { background: var(--wash); }
 #watch-icon { color: var(--moss); margin-top: 3px; }
 .observation p { margin-top: 4px; font-size: 12px; }
 .updates { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 12px; }
-.updates .feedback { grid-column: 1 / -1; }
+.updates :is(.feedback, progress) { grid-column: 1 / -1; }
+.updates progress { width: 100%; height: 8px; accent-color: var(--moss); }
+.update-actions { display: flex; gap: 6px; }
+#download-update { border-color: var(--moss); background: var(--moss); color: var(--on-moss); }
 
 @media (max-width: 390px) {
   main { padding: 17px; }
