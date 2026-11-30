@@ -16,6 +16,7 @@ const sources = find('sources');
 const micButton = find('mic');
 const observeButton = find('observe');
 const settingsButton = find('settings');
+const hideButton = find('hide');
 const player = new SpeechPlayer();
 let state, hideTimer, activePointer;
 let working = false;
@@ -35,6 +36,7 @@ function hitRegions() {
 }
 
 function showControls(visible) {
+  if (visible && state?.hidden) return;
   clearTimeout(hideTimer);
   controls.toggleAttribute('data-visible', visible);
   hitRegions();
@@ -109,11 +111,13 @@ function renderStatus() {
 function render(next) {
   const last = state;
   state = next;
-  setToggle(micButton, next.micOn, '麦克风', 'mic', 'mic-off');
-  setToggle(observeButton, next.watchOn, '屏幕观察', 'eye', 'eye-off');
+  const micOn = !next.hidden && next.micOn;
+  const watchOn = !next.hidden && next.watchOn;
+  setToggle(micButton, micOn, '麦克风', 'mic', 'mic-off');
+  setToggle(observeButton, watchOn, '屏幕观察', 'eye', 'eye-off');
   renderStatus();
-  const thinking = next.phase === 'thinking';
-  const speaking = next.phase === 'speaking';
+  const thinking = !next.hidden && next.phase === 'thinking';
+  const speaking = !next.hidden && next.phase === 'speaking';
   bubble.hidden = !thinking && !speaking;
   bubble.dataset.phase = next.phase;
   if (thinking) bubble.setAttribute('aria-label', '思考中');
@@ -137,17 +141,20 @@ function render(next) {
   }
   sources.hidden = sources.childElementCount === 0;
 
-  if (last?.phase === 'speaking' && next.phase === 'idle') player.stop();
-  mic.pause(working || next.phase !== 'idle');
-  if (!next.micOn) mic.stop();
+  if (next.hidden || (last?.phase === 'speaking' && next.phase === 'idle')) player.stop();
+  mic.pause(next.hidden || working || next.phase !== 'idle');
+  if (!micOn) mic.stop();
   else if (!last?.micOn || next.micEpoch !== last.micEpoch) void mic.start(next.micEpoch);
-  if (!next.watchOn) capture.stop();
+  if (!watchOn) capture.stop();
   else if (!last?.watchOn || next.watchEpoch !== last.watchEpoch) void capture.start(next.watchEpoch, next.sourceId);
-  hitRegions();
+  if (next.hidden) {
+    activePointer = undefined;
+    showControls(false);
+  } else hitRegions();
 }
 
 async function handleSpeech(epoch, wav) {
-  if (working || !state?.micOn || state.phase !== 'idle') return;
+  if (working || !state?.micOn || state.hidden || state.phase !== 'idle') return;
   working = true;
   mic.pause(true);
   let reply;
@@ -166,7 +173,7 @@ async function handleSpeech(epoch, wav) {
     let audio = request(0);
     for (let index = 0; index < reply.count; index++) {
       const bytes = await audio.result;
-      if (!bytes) break;
+      if (!bytes || state.hidden) break;
       audio = index + 1 < reply.count ? request(index + 1) : null;
       await player.play(bytes, () => window.lily.replyPlaying(reply.id, index));
       if (audio && !audio.ready) await window.lily.replyWaiting(reply.id, index);
@@ -176,7 +183,7 @@ async function handleSpeech(epoch, wav) {
   } finally {
     if (reply) await window.lily.replyDone(reply.id, failed).catch(() => {});
     working = false;
-    mic.pause(state?.phase !== 'idle');
+    mic.pause(state?.hidden || state?.phase !== 'idle');
   }
 }
 
@@ -202,7 +209,9 @@ connect(settingsButton, () => {
   showControls(false);
   return window.lily.settings();
 });
+connect(hideButton, window.lily.hidePet);
 icon(settingsButton, 'settings');
+icon(hideButton, 'minus');
 const observer = new ResizeObserver(hitRegions);
 observer.observe(pet);
 observer.observe(bubble);

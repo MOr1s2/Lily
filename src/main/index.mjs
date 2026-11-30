@@ -25,7 +25,7 @@ const missingKey = { level: 'red', message: '请先在设置中保存 DeepSeek A
 const microphonePermission = { level: 'yellow', message: '请在系统设置中允许 Lily 访问麦克风。' };
 const screenPermission = { level: 'yellow', message: '请在系统设置中允许 Lily 录制屏幕，再开启观察。' };
 const state = {
-  version: app.getVersion(), configured: false, micOn: false, micEpoch: 0, watchOn: false, watchEpoch: 0,
+  version: app.getVersion(), configured: false, hidden: false, micOn: false, micEpoch: 0, watchOn: false, watchEpoch: 0,
   sourceId: null, phase: 'idle', text: '', sources: [], issues: { key: missingKey },
 };
 let pet, settings, tray, vault, client, apiKey, connectionCheck, turn, captureDisplay;
@@ -63,13 +63,17 @@ function publish() {
   for (const win of [pet, settings]) {
     if (win && !win.isDestroyed()) win.webContents.send('lily:state-change', { ...state });
   }
-  const signature = `${state.configured}/${state.micOn}/${state.watchOn}`;
+  const signature = `${state.hidden}/${state.micOn}/${state.watchOn}`;
   if (tray && signature !== panelSignature) {
     panelSignature = signature;
-    tray.setContextMenu(Menu.buildFromTemplate([
+    const actions = state.hidden ? [{ label: '显示 Lily', click: restorePet }] : [
       { label: state.micOn ? '关闭麦克风' : '开启麦克风', click: () => void toggleMic() },
       { label: state.watchOn ? '关闭屏幕观察' : '开启屏幕观察', click: () => void toggleObservation() },
       { label: '设置', click: showSettings },
+      { label: '隐藏 Lily', click: hidePet },
+    ];
+    tray.setContextMenu(Menu.buildFromTemplate([
+      ...actions,
       { type: 'separator' },
       { label: '退出 Lily', click: () => app.quit() },
     ]));
@@ -133,6 +137,7 @@ function stopMic() {
 }
 
 async function toggleMic() {
+  if (state.hidden) return;
   if (state.micOn || openingMic) return stopMic();
   if (!requireKey()) return;
   openingMic = true;
@@ -153,7 +158,12 @@ async function toggleMic() {
 
 function petDisplay() {
   const bounds = pet.getBounds();
-  return screen.getDisplayNearestPoint({ x: bounds.x + bounds.width - 95, y: bounds.y + Math.floor(bounds.height / 2) });
+  const [character] = regions;
+  if (!character) return screen.getDisplayMatching(bounds);
+  return screen.getDisplayNearestPoint({
+    x: Math.round(bounds.x + character.x + character.width / 2),
+    y: Math.round(bounds.y + character.y + character.height / 2),
+  });
 }
 
 function stopObservation(issue = null) {
@@ -201,6 +211,7 @@ async function startObservation() {
 }
 
 async function toggleObservation() {
+  if (state.hidden) return;
   if (state.watchOn || openingObservation) return stopObservation();
   if (requireKey()) await startObservation();
 }
@@ -242,7 +253,7 @@ function asBuffer(value) {
 }
 
 function receiveFrame(epoch, value) {
-  if (!state.watchOn || epoch !== state.watchEpoch) return;
+  if (state.hidden || !state.watchOn || epoch !== state.watchEpoch) return;
   const buffer = asBuffer(value);
   if (!buffer || buffer.length > 2 * 1024 * 1024 || buffer[0] !== 0xff || buffer[1] !== 0xd8) return;
   const size = nativeImage.createFromBuffer(buffer).getSize();
@@ -280,7 +291,7 @@ async function screenContext(question, epoch, signal) {
 }
 
 async function submitVoice(epoch, value) {
-  if (!state.micOn || state.micEpoch !== epoch || !client || turn) return null;
+  if (state.hidden || !state.micOn || state.micEpoch !== epoch || !client || turn) return null;
   const wav = asBuffer(value);
   if (!wav || wav.length < 44 || wav.length > 8 * 1024 * 1024 || wav.toString('ascii', 0, 4) !== 'RIFF' || wav.toString('ascii', 8, 12) !== 'WAVE') return null;
   const job = { id: ++replyId, abort: new AbortController(), api: client, audio: new Map(), last: -1 };
@@ -339,6 +350,8 @@ async function replyAudio(id, index) {
 
 function replyPlaying(id, index) {
   if (turn?.id !== id || index !== turn.last + 1 || !turn.sentences?.[index]) return false;
+  // Restoring visibility alone must not unmute a cancelled reply.
+  if (pet.webContents.isAudioMuted()) pet.webContents.setAudioMuted(false);
   turn.last = index;
   turn.audio.delete(index - 1);
   if (!turn.audioError) setIssue('voice', null);
@@ -403,17 +416,37 @@ function prohibitNavigation(win) {
 }
 
 function revealPet() {
-  if (pet && !pet.isDestroyed() && !fullscreen) pet.showInactive();
+  if (pet && !pet.isDestroyed() && !fullscreen && !state.hidden) pet.showInactive();
+}
+
+function hidePet() {
+  if (state.hidden || !pet || pet.isDestroyed()) return;
+  state.hidden = true;
+  drag = null;
+  pet.webContents.setAudioMuted(true);
+  pet.hide();
+  settings?.hide();
+  finishReply(turn);
+  stopMic();
+  stopObservation();
+}
+
+function restorePet() {
+  if (!state.hidden || !pet || pet.isDestroyed()) return;
+  state.hidden = false;
+  revealPet();
+  publish();
 }
 
 function showSettings() {
+  if (state.hidden) return;
   if (!settings || settings.isDestroyed()) {
     settings = new BrowserWindow({ width: 510, height: 665, minWidth: 340, minHeight: 490,
       title: 'Lily · 设置', icon: iconPath, show: false, webPreferences: preferences,
     });
     settings.setContentProtection(true);
     prohibitNavigation(settings);
-    settings.once('ready-to-show', () => settings?.show());
+    settings.once('ready-to-show', () => { if (!state.hidden) settings?.show(); });
     settings.on('closed', () => { settings = null; });
     void settings.loadURL(settingsPage);
   } else {
@@ -497,6 +530,7 @@ function wireIPC() {
   handle('state', () => ({ ...state }), 'either');
   handle('mic', toggleMic);
   handle('observe', toggleObservation);
+  handle('hide-pet', hidePet);
   handle('media-error', mediaError);
   handle('frame', receiveFrame);
   handle('voice', submitVoice);
@@ -587,7 +621,7 @@ function wireIPC() {
     updateHitTest();
   });
   ipcMain.on('lily:drag', (event, start) => {
-    if (!isSender(event, pet)) return;
+    if (state.hidden || !isSender(event, pet)) return;
     if (start === true) {
       const cursor = screen.getCursorScreenPoint();
       const bounds = pet.getBounds();
@@ -598,7 +632,7 @@ function wireIPC() {
 
 function configurePermissions() {
   function allowed(contents, permission, types) {
-    if (contents !== pet?.webContents) return false;
+    if (state.hidden || contents !== pet?.webContents) return false;
     if (permission === 'display-capture') return state.watchOn && !types?.includes('audio');
     return permission === 'media' && state.micOn && (!types?.length || types.every(type => type === 'audio'));
   }
@@ -627,7 +661,10 @@ async function start() {
   configurePermissions();
   tray = new Tray(nativeImage.createFromPath(iconPath).resize({ width: 20, height: 20 }));
   tray.setToolTip('Lily');
-  tray.on('click', showSettings);
+  tray.on('click', () => {
+    if (state.hidden) restorePet();
+    else showSettings();
+  });
   refreshPermissions();
   pruneTimer = setInterval(() => {
     prune();
@@ -639,7 +676,10 @@ async function start() {
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => { if (app.isReady()) showSettings(); });
+  app.on('second-instance', () => {
+    if (state.hidden) restorePet();
+    else if (app.isReady()) showSettings();
+  });
   app.on('activate', revealPet);
   app.on('window-all-closed', () => {});
   app.on('before-quit', () => {

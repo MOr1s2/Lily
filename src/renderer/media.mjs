@@ -149,6 +149,7 @@ export class SpeechPlayer {
   #wave;
   #spectrum;
   #speaker;
+  #generation = 0;
   #pose = [0, 0, 0];
 
   #prepare() {
@@ -164,10 +165,13 @@ export class SpeechPlayer {
   }
 
   stop() {
-    if (this.#speaker) this.#speaker.stop();
+    this.#generation++;
+    this.#speaker?.stop();
+    this.#speaker = null;
   }
 
   async play(bytes, before) {
+    const generation = this.#generation;
     this.#prepare();
     const context = this.#context;
     await context.resume();
@@ -176,7 +180,7 @@ export class SpeechPlayer {
     const buffer = context.createBuffer(1, bytes.byteLength / 2, PCM_RATE);
     const channel = buffer.getChannelData(0);
     for (let i = 0; i < channel.length; i++) channel[i] = pcm.getInt16(i * 2, true) / 32768;
-    if (!(await before())) return;
+    if (!(await before()) || generation !== this.#generation) return;
     const source = context.createBufferSource();
     source.buffer = buffer;
     source.connect(this.#analyser);

@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('lily', {
   },
   toggleMic: () => invoke('mic'),
   toggleObservation: () => invoke('observe'),
+  hidePet: () => invoke('hide-pet'),
   mediaError: (type, epoch, reason) => invoke('media-error', type, epoch, reason),
   pushFrame: (epoch, jpeg) => invoke('frame', epoch, jpeg),
   submitVoice: (epoch, wav) => invoke('voice', epoch, wav),

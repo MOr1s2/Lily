@@ -4,15 +4,17 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
   width: 100%;
   height: 100%;
   --gutter: 24px;
-  --figure-height: min(380px, calc(100vh - 62px));
+  --figure-bottom: 49px;
+  --figure-height: calc(min(380px, 100vh - 62px) * 2 / 3);
   --figure-width: calc(var(--figure-height) * 312 / 944);
+  --controls-width: 173px;
   user-select: none;
 }
 
 #character {
   position: absolute;
   right: var(--gutter);
-  bottom: 49px;
+  bottom: var(--figure-bottom);
   width: var(--figure-width);
   height: var(--figure-height);
   background: url('./assets/moon.webp') center / contain no-repeat;
@@ -27,7 +29,7 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
 
 .bubble {
   position: absolute;
-  top: min(71px, 16vh);
+  top: calc(100% - var(--figure-bottom) - var(--figure-height) * .865);
   right: calc(var(--gutter) + var(--figure-width) + 17px);
   max-width: min(308px, calc(100vw - var(--figure-width) - 60px));
   display: flex;
@@ -83,10 +85,10 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
 
 .controls {
   position: absolute;
-  right: calc(var(--gutter) + var(--figure-width) / 2);
-  bottom: 5px;
-  transform: translateX(50%);
-  translate: 0 4px;
+  right: var(--gutter);
+  bottom: calc(var(--figure-bottom) + var(--figure-height) + 8px);
+  width: var(--controls-width);
+  translate: 0 -4px;
   opacity: 0;
   pointer-events: none;
   transition: opacity .14s ease, translate .14s ease;
@@ -120,10 +122,10 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
 .status-details {
   position: absolute;
   z-index: 1;
-  right: 0;
-  bottom: calc(100% + 8px);
+  right: calc(100% + 8px);
+  top: 0;
   width: max-content;
-  max-width: min(276px, calc(100vw - 35px));
+  max-width: min(276px, calc(100vw - var(--gutter) - var(--controls-width) - 16px));
   margin: 0;
   padding: 8px 11px;
   border: 1px solid var(--edge);
@@ -139,5 +141,9 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
 }
 .status-light:is(:hover, :focus-visible) .status-details { visibility: visible; }
 .status-details li + li { margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--edge); }
+
+@media (max-width: 400px) {
+  .status-details { right: 0; top: calc(100% + 8px); max-width: min(276px, calc(100vw - 35px)); }
+}
 
 @media (prefers-reduced-motion: reduce) { .controls { transition: none; } }
