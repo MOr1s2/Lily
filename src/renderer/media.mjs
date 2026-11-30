@@ -51,7 +51,7 @@ export class Microphone {
       run.context = context;
       await context.audioWorklet.addModule(new URL('./listen-worklet.mjs', import.meta.url));
       if (this.#run !== run) return;
-      const node = new AudioWorkletNode(context, 'lili-listen', { channelCount: 1 });
+      const node = new AudioWorkletNode(context, 'lily-listen', { channelCount: 1 });
       run.node = node;
       node.port.postMessage(this.#paused ? 'pause' : 'resume');
       node.port.onmessage = ({ data }) => {

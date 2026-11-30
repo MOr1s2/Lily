@@ -1,6 +1,6 @@
 import { VoiceActivity } from '../shared/vad.mjs';
 
-class LiliListen extends AudioWorkletProcessor {
+class LilyListen extends AudioWorkletProcessor {
   constructor() {
     super();
     this.blocked = false;
@@ -19,4 +19,4 @@ class LiliListen extends AudioWorkletProcessor {
   }
 }
 
-registerProcessor('lili-listen', LiliListen);
+registerProcessor('lily-listen', LilyListen);

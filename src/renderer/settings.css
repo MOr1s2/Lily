@@ -33,6 +33,8 @@ button:hover:enabled { background: var(--wash); }
 .observation { display: flex; gap: 10px; }
 #watch-icon { color: var(--moss); margin-top: 3px; }
 .observation p { margin-top: 4px; font-size: 12px; }
+.updates { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 12px; }
+.updates .feedback { grid-column: 1 / -1; }
 
 @media (max-width: 390px) {
   main { padding: 17px; }

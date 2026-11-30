@@ -1,13 +1,13 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-const invoke = (channel, ...args) => ipcRenderer.invoke(`lili:${channel}`, ...args);
+const invoke = (channel, ...args) => ipcRenderer.invoke(`lily:${channel}`, ...args);
 
-contextBridge.exposeInMainWorld('lili', {
+contextBridge.exposeInMainWorld('lily', {
   state: () => invoke('state'),
   onState: callback => {
     const receive = (_event, value) => callback(value);
-    ipcRenderer.on('lili:state-change', receive);
-    return () => ipcRenderer.removeListener('lili:state-change', receive);
+    ipcRenderer.on('lily:state-change', receive);
+    return () => ipcRenderer.removeListener('lily:state-change', receive);
   },
   toggleMic: () => invoke('mic'),
   toggleObservation: () => invoke('observe'),
@@ -23,7 +23,8 @@ contextBridge.exposeInMainWorld('lili', {
   forgetKey: () => invoke('forget-key'),
   testKey: key => invoke('test-key', key),
   openKeyPage: () => invoke('key-page'),
+  checkUpdate: () => invoke('check-update'),
   openCitation: url => invoke('citation', url),
-  hitRegions: regions => ipcRenderer.send('lili:regions', regions),
-  drag: start => ipcRenderer.send('lili:drag', start),
+  hitRegions: regions => ipcRenderer.send('lily:regions', regions),
+  drag: start => ipcRenderer.send('lily:drag', start),
 });

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DeepSeek, DeepSeekError, readReply, speechLines, userIssue } from '../src/main/deepseek.mjs';
 import { Observations } from '../src/main/observations.mjs';
+import { checkUpdate } from '../src/main/updates.mjs';
 import { fitCapture, RETENTION_MS } from '../src/shared/policy.mjs';
 import { VoiceActivity } from '../src/shared/vad.mjs';
 
@@ -108,4 +109,17 @@ test('timeouts, rate limits and invalid synthesized audio have distinct status c
     assert.deepEqual(userIssue(error), { level: 'green', message: 'DeepSeek 返回的语音无法播放。' });
     return true;
   });
+});
+
+test('the update check compares numeric versions and opens private releases in the browser', async () => {
+  const published = tag => async (url, options) => {
+    assert.equal(url, 'https://api.github.com/repos/MOr1s2/Lily/releases/latest');
+    assert.equal(options.credentials, 'omit');
+    return Response.json({ tag_name: tag });
+  };
+  assert.deepEqual(await checkUpdate('0.1.2', published('v0.1.10')), { kind: 'newer', version: '0.1.10' });
+  assert.deepEqual(await checkUpdate('0.1.2', published('v0.1.2')), { kind: 'current' });
+  assert.deepEqual(await checkUpdate('0.1.2', published('v0.1.1')), { kind: 'current' });
+  assert.deepEqual(await checkUpdate('0.1.2', async () => new Response(null, { status: 404 })), { kind: 'browser' });
+  await assert.rejects(checkUpdate('0.1.2', published('invalid')), /无法识别发布版本/);
 });

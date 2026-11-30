@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>栗栗 · API 配置</title>
+  <title>Lily · 设置</title>
   <link rel="stylesheet" href="./theme.css">
   <link rel="stylesheet" href="./settings.css">
   <script type="module" src="./settings.mjs"></script>
@@ -11,16 +11,16 @@
 <body>
   <main>
     <header class="header">
-      <img src="./assets/lili.png" width="44" height="44" alt="">
+      <img src="./assets/lily.png" width="44" height="44" alt="">
       <div>
-        <h1>DeepSeek</h1>
+        <h1>Lily</h1>
         <p>语音对话、屏幕观察与联网搜索</p>
       </div>
     </header>
     <form id="configuration" class="card" autocomplete="off">
       <div class="field">
         <div class="field-heading">
-          <label for="api-key">API Key</label>
+          <label for="api-key">DeepSeek API Key</label>
           <button class="text-button" id="get-key" type="button">获取 API Key <span id="get-key-icon"></span></button>
         </div>
         <div class="key-input">
@@ -51,6 +51,14 @@
         <h2 id="observation-heading">屏幕观察</h2>
         <p>开启后，每秒采集一帧桌宠所在的整个显示器，等比补边到 1920 × 1080。每 5 秒向 DeepSeek 发送一批，每批最多 5 帧。画面和摘要在本机内存中最多保留 30 分钟。</p>
       </div>
+    </section>
+    <section class="card updates" aria-labelledby="version-heading">
+      <div>
+        <h2 id="version-heading">版本</h2>
+        <p id="app-version" class="note"></p>
+      </div>
+      <button id="check-update" type="button">检查更新</button>
+      <p id="update-feedback" class="feedback" role="status" hidden></p>
     </section>
   </main>
 </body>

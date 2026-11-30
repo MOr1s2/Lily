@@ -11,7 +11,7 @@ using System;
 using System.Text;
 using System.Runtime.InteropServices;
 
-public static class LiliFullScreen {
+public static class LilyFullScreen {
   [StructLayout(LayoutKind.Sequential)]
   public struct Rect { public int left, top, right, bottom; }
   [StructLayout(LayoutKind.Sequential)]
@@ -45,7 +45,7 @@ public static class LiliFullScreen {
 '@
 $last = ''
 while ($true) {
-  $current = if ([LiliFullScreen]::Detect()) { 'full' } else { 'normal' }
+  $current = if ([LilyFullScreen]::Detect()) { 'full' } else { 'normal' }
   if ($current -ne $last) { [Console]::WriteLine($current); $last = $current }
   Start-Sleep -Milliseconds 400
 }

@@ -15,8 +15,8 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const output = join(root, 'dist');
 const { devDependencies, scripts, ...manifest } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
 const macHost = process.platform === 'darwin';
-const localZips = process.env.LILI_ELECTRON_ZIP_DIR;
-const macSigner = process.env.LILI_MAC_CODESIGN;
+const localZips = process.env.LILY_ELECTRON_ZIP_DIR;
+const macSigner = process.env.LILY_MAC_CODESIGN;
 const targets = {
   'win-x64': { platform: 'win32', arch: 'x64' },
   'mac-universal': { platform: 'darwin', arch: 'universal' },
@@ -30,19 +30,19 @@ for (const target of requested) {
   if (!Object.hasOwn(targets, target)) throw new Error(`Unknown target ${target}. Use ${Object.keys(targets).join(', ')}.`);
 }
 if (requested.includes('mac-universal') && !macHost && !macSigner) {
-  throw new Error('Set LILI_MAC_CODESIGN to the rcodesign executable to build mac-universal outside macOS.');
+  throw new Error('Set LILY_MAC_CODESIGN to the rcodesign executable to build mac-universal outside macOS.');
 }
 
 async function writeZip(bundle, target) {
   const windows = targets[target].platform === 'win32';
-  const destination = join(output, `Lili-${manifest.version}-${target}.zip`);
+  const destination = join(output, `Lily-${manifest.version}-${target}.zip`);
   const temporary = `${destination}.${process.pid}.tmp`;
   const archive = archiver('zip', { zlib: { level: 4 } });
   archive.on('warning', error => archive.destroy(error));
   try {
     const saved = pipeline(archive, createWriteStream(temporary));
-    archive.directory(bundle, windows ? 'Lili' : false);
-    archive.file(join(root, 'README.md'), { name: windows ? 'Lili/README.md' : 'README.md' });
+    archive.directory(bundle, windows ? 'Lily' : false);
+    archive.file(join(root, 'README.md'), { name: windows ? 'Lily/README.md' : 'README.md' });
     await Promise.all([saved, archive.finalize()]);
     await rename(temporary, destination);
   } finally {
@@ -51,7 +51,7 @@ async function writeZip(bundle, target) {
   console.log(destination);
 }
 
-const work = await mkdtemp(join(tmpdir(), 'lili-package-'));
+const work = await mkdtemp(join(tmpdir(), 'lily-package-'));
 try {
   const staged = join(work, 'app');
   const icons = join(root, 'src', 'renderer', 'assets');
@@ -67,27 +67,27 @@ try {
     const { platform, arch } = targets[target];
     const mac = platform === 'darwin';
     const options = { dir: staged, out: join(work, 'bundles'), overwrite: true,
-      name: 'Lili', appBundleId: 'com.lili.desktop', appVersion: manifest.version,
+      name: 'Lily', appBundleId: 'com.lily.desktop', appVersion: manifest.version,
       platform, arch, electronVersion: devDependencies.electron, prune: false, asar: true,
       ...(localZips ? { electronZipDir: resolve(localZips) } : {}),
-      icon: join(icons, mac ? 'lili.icns' : 'lili.ico'),
+      icon: join(icons, mac ? 'lily.icns' : 'lily.ico'),
       ...(mac ? { appCategoryType: 'public.app-category.productivity',
         asarIntegrityDigest: macHost,
         usageDescription: {
-          Microphone: '栗栗使用麦克风听取你说的话。',
-          ScreenCapture: '栗栗使用屏幕录制来观察你开启共享的显示器。',
+          Microphone: 'Lily 使用麦克风听取你说的话。',
+          ScreenCapture: 'Lily 使用屏幕录制来观察你开启共享的显示器。',
         },
-      } : { win32metadata: { CompanyName: '栗栗', ProductName: '栗栗', FileDescription: '栗栗桌面伴侣' } }),
+      } : { win32metadata: { CompanyName: 'Lily', ProductName: 'Lily', FileDescription: 'Lily 桌面伴侣' } }),
     };
     let [bundle, armBundle] = await packager(arch === 'universal' && !macHost
       ? { ...options, arch: ['x64', 'arm64'] } : options);
     if (armBundle) {
-      const merged = join(work, 'bundles', 'Lili-darwin-universal');
+      const merged = join(work, 'bundles', 'Lily-darwin-universal');
       await mergeMacBundles(bundle, armBundle, merged, macSigner);
       bundle = merged;
     }
-    if (mac && macSigner) await run(macSigner, ['sign', join(bundle, 'Lili.app')], { maxBuffer: 4 * 1024 * 1024 });
-    else if (mac && macHost) await run('codesign', ['--force', '--deep', '--sign', '-', join(bundle, 'Lili.app')]);
+    if (mac && macSigner) await run(macSigner, ['sign', join(bundle, 'Lily.app')], { maxBuffer: 4 * 1024 * 1024 });
+    else if (mac && macHost) await run('codesign', ['--force', '--deep', '--sign', '-', join(bundle, 'Lily.app')]);
     await writeZip(bundle, target);
   }
 } finally {

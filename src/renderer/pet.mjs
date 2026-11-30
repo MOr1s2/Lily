@@ -20,15 +20,15 @@ const player = new SpeechPlayer();
 let state, hideTimer, activePointer;
 let working = false;
 let controlFailed = false;
-const mediaError = (type, epoch, reason) => { void window.lili.mediaError(type, epoch, reason).catch(() => {}); };
+const mediaError = (type, epoch, reason) => { void window.lily.mediaError(type, epoch, reason).catch(() => {}); };
 const mic = new Microphone(handleSpeech, mediaError);
-const capture = new ScreenCapture(window.lili.pushFrame, mediaError);
+const capture = new ScreenCapture(window.lily.pushFrame, mediaError);
 
 function hitRegions() {
   const elements = [character];
   if (!bubble.hidden) elements.push(bubble);
   if (controls.hasAttribute('data-visible') || controls.querySelector(':focus-visible')) elements.push(controls);
-  window.lili.hitRegions(elements.map(element => {
+  window.lily.hitRegions(elements.map(element => {
     const { x, y, width, height } = element.getBoundingClientRect();
     return { x, y: y - 4, width, height: height + 6 };
   }));
@@ -66,7 +66,7 @@ character.addEventListener('pointerdown', event => {
   if (event.button !== 0 || event.pointerType === 'touch') return;
   character.setPointerCapture(event.pointerId);
   activePointer = event.pointerId;
-  window.lili.drag(true);
+  window.lily.drag(true);
 });
 
 function releaseDrag(event) {
@@ -76,7 +76,7 @@ function releaseDrag(event) {
   }
   if (event.pointerId !== activePointer) return;
   activePointer = undefined;
-  window.lili.drag(false);
+  window.lily.drag(false);
   if (!character.matches(':hover')) queueHide(1500);
 }
 
@@ -132,7 +132,7 @@ function render(next) {
     label.textContent = item.title;
     icon(marker, 'arrow-up-right');
     link.append(label, marker);
-    link.addEventListener('click', () => void window.lili.openCitation(item.url).catch(() => {}));
+    link.addEventListener('click', () => void window.lily.openCitation(item.url).catch(() => {}));
     sources.append(link);
   }
   sources.hidden = sources.childElementCount === 0;
@@ -153,11 +153,11 @@ async function handleSpeech(epoch, wav) {
   let reply;
   let failed = false;
   try {
-    reply = await window.lili.submitVoice(epoch, wav);
+    reply = await window.lily.submitVoice(epoch, wav);
     if (!reply) return;
     const request = index => {
       const audio = { ready: false };
-      audio.result = window.lili.replyAudio(reply.id, index).catch(() => null).then(bytes => {
+      audio.result = window.lily.replyAudio(reply.id, index).catch(() => null).then(bytes => {
         audio.ready = true;
         return bytes;
       });
@@ -168,13 +168,13 @@ async function handleSpeech(epoch, wav) {
       const bytes = await audio.result;
       if (!bytes) break;
       audio = index + 1 < reply.count ? request(index + 1) : null;
-      await player.play(bytes, () => window.lili.replyPlaying(reply.id, index));
-      if (audio && !audio.ready) await window.lili.replyWaiting(reply.id, index);
+      await player.play(bytes, () => window.lily.replyPlaying(reply.id, index));
+      if (audio && !audio.ready) await window.lily.replyWaiting(reply.id, index);
     }
   } catch {
     failed = true;
   } finally {
-    if (reply) await window.lili.replyDone(reply.id, failed).catch(() => {});
+    if (reply) await window.lily.replyDone(reply.id, failed).catch(() => {});
     working = false;
     mic.pause(state?.phase !== 'idle');
   }
@@ -196,16 +196,16 @@ function connect(button, call) {
   });
 }
 
-connect(micButton, window.lili.toggleMic);
-connect(observeButton, window.lili.toggleObservation);
+connect(micButton, window.lily.toggleMic);
+connect(observeButton, window.lily.toggleObservation);
 connect(settingsButton, () => {
   showControls(false);
-  return window.lili.settings();
+  return window.lily.settings();
 });
 icon(settingsButton, 'settings');
 const observer = new ResizeObserver(hitRegions);
 observer.observe(pet);
 observer.observe(bubble);
 startAvatar(find('avatar'), () => player.mouth());
-window.lili.onState(render);
-render(await window.lili.state());
+window.lily.onState(render);
+render(await window.lily.state());

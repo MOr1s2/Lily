@@ -29,7 +29,7 @@ async function architecture(path) {
 // resources and symlinks must match across both builds.
 export async function mergeMacBundles(intel, apple, destination, rcodesign) {
   await cp(intel, destination, { recursive: true, verbatimSymlinks: true });
-  const app = 'Lili.app';
+  const app = 'Lily.app';
   const intelApp = join(intel, app);
   const appleApp = join(apple, app);
   const left = await entries(intelApp);

@@ -1,6 +1,7 @@
 import { app, BrowserWindow, Menu, Tray, desktopCapturer, ipcMain, nativeImage, net,
   protocol, safeStorage, screen, session, shell, systemPreferences } from 'electron';
 import { EventEmitter, once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,21 +9,23 @@ import { ANALYSIS_INTERVAL_MS, CAPTURE_INTERVAL_MS, RETENTION_MS, SCREEN_HEIGHT,
 import { DEEPSEEK_SETTINGS, DeepSeek, DeepSeekError, safeLink, speechLines, userIssue } from './deepseek.mjs';
 import { credentialFile, normalizeKey } from './credentials.mjs';
 import { Observations } from './observations.mjs';
+import { checkUpdate, LATEST_RELEASE_PAGE } from './updates.mjs';
 import { watchWindowsFullscreen } from './windows-fullscreen.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const source = resolve(here, '..');
-const origin = 'lili://app';
+const origin = 'lily://app';
 const petPage = `${origin}/renderer/pet.html`;
 const settingsPage = `${origin}/renderer/settings.html`;
+const credentialName = 'deepseek.key';
 const observations = new Observations();
 const analyses = new Set();
 const observationUpdates = new EventEmitter();
 const missingKey = { level: 'red', message: '请先在设置中保存 DeepSeek API Key。' };
-const microphonePermission = { level: 'yellow', message: '请在系统设置中允许栗栗访问麦克风。' };
-const screenPermission = { level: 'yellow', message: '请在系统设置中允许栗栗录制屏幕，再开启观察。' };
+const microphonePermission = { level: 'yellow', message: '请在系统设置中允许 Lily 访问麦克风。' };
+const screenPermission = { level: 'yellow', message: '请在系统设置中允许 Lily 录制屏幕，再开启观察。' };
 const state = {
-  configured: false, micOn: false, micEpoch: 0, watchOn: false, watchEpoch: 0,
+  version: app.getVersion(), configured: false, micOn: false, micEpoch: 0, watchOn: false, watchEpoch: 0,
   sourceId: null, phase: 'idle', text: '', sources: [], issues: { key: missingKey },
 };
 let pet, settings, tray, vault, client, apiKey, connectionCheck, turn, captureDisplay;
@@ -38,15 +41,25 @@ let history = [];
 let lastFrameSent = 0;
 let lastObservationResult = 0;
 
-protocol.registerSchemesAsPrivileged([{ scheme: 'lili', privileges: {
+protocol.registerSchemesAsPrivileged([{ scheme: 'lily', privileges: {
   standard: true, secure: true, supportFetchAPI: true, corsEnabled: true,
 } }]);
-app.setName('栗栗');
-if (process.platform === 'win32') app.setAppUserModelId('com.lili.desktop');
+app.setName('Lily');
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.lily.desktop');
+  if (!app.commandLine.hasSwitch('user-data-dir')) {
+    // Chromium's Windows encryption key is stored in the existing profile.
+    const previousProfile = join(app.getPath('appData'), '栗栗');
+    if (existsSync(join(previousProfile, credentialName)) && !existsSync(join(app.getPath('userData'), credentialName))) {
+      app.setPath('userData', previousProfile);
+      app.setPath('sessionData', previousProfile);
+    }
+  }
+}
 
 function publish() {
   for (const win of [pet, settings]) {
-    if (win && !win.isDestroyed()) win.webContents.send('lili:state-change', { ...state });
+    if (win && !win.isDestroyed()) win.webContents.send('lily:state-change', { ...state });
   }
   const signature = `${state.configured}/${state.micOn}/${state.watchOn}`;
   if (tray && signature !== panelSignature) {
@@ -56,7 +69,7 @@ function publish() {
       { label: state.watchOn ? '关闭屏幕观察' : '开启屏幕观察', click: () => void toggleObservation() },
       { label: '设置', click: showSettings },
       { type: 'separator' },
-      { label: '退出栗栗', click: () => app.quit() },
+      { label: '退出 Lily', click: () => app.quit() },
     ]));
   }
 }
@@ -358,7 +371,7 @@ function mediaError(type, epoch, reason) {
 const contentTypes = { '.html': 'text/html', '.css': 'text/css', '.mjs': 'text/javascript', '.webp': 'image/webp', '.png': 'image/png' };
 
 function configureProtocol() {
-  protocol.handle('lili', async request => {
+  protocol.handle('lily', async request => {
     const url = new URL(request.url);
     const path = resolve(source, `.${url.pathname}`);
     const type = contentTypes[extname(path)];
@@ -380,7 +393,7 @@ function configureProtocol() {
 
 const preferences = { preload: join(here, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false,
   backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' };
-const iconPath = join(source, 'renderer', 'assets', 'lili.png');
+const iconPath = join(source, 'renderer', 'assets', 'lily.png');
 
 function prohibitNavigation(win) {
   win.webContents.on('will-navigate', event => event.preventDefault());
@@ -393,8 +406,8 @@ function revealPet() {
 
 function showSettings() {
   if (!settings || settings.isDestroyed()) {
-    settings = new BrowserWindow({ width: 510, height: 625, minWidth: 340, minHeight: 490,
-      title: '栗栗 · 设置', icon: iconPath, show: false, webPreferences: preferences,
+    settings = new BrowserWindow({ width: 510, height: 665, minWidth: 340, minHeight: 490,
+      title: 'Lily · 设置', icon: iconPath, show: false, webPreferences: preferences,
     });
     settings.setContentProtection(true);
     prohibitNavigation(settings);
@@ -473,11 +486,11 @@ function isSender(event, win) {
 }
 
 function wireIPC() {
-  const handle = (channel, handler, role = 'pet') => ipcMain.handle(`lili:${channel}`, (event, ...args) => {
+  const handle = (channel, handler, role = 'pet') => ipcMain.handle(`lily:${channel}`, (event, ...args) => {
     if ((role !== 'settings' && isSender(event, pet)) || (role !== 'pet' && isSender(event, settings))) {
       return handler(...args);
     }
-    throw new Error('此操作仅在栗栗窗口中可用。');
+    throw new Error('此操作仅在 Lily 窗口中可用。');
   });
   handle('state', () => ({ ...state }), 'either');
   handle('mic', toggleMic);
@@ -535,16 +548,21 @@ function wireIPC() {
   handle('save-key', updateKey, 'settings');
   handle('forget-key', () => updateKey(null), 'settings');
   handle('key-page', () => shell.openExternal(DEEPSEEK_SETTINGS), 'settings');
+  handle('check-update', async () => {
+    const result = await checkUpdate(state.version, net.fetch);
+    if (result.kind !== 'current') await shell.openExternal(LATEST_RELEASE_PAGE);
+    return result;
+  }, 'settings');
   handle('citation', url => {
     const link = safeLink(url);
     if (link && state.sources.some(source => source.url === link)) return shell.openExternal(link);
   });
-  ipcMain.on('lili:regions', (event, value) => {
+  ipcMain.on('lily:regions', (event, value) => {
     if (!isSender(event, pet) || !Array.isArray(value)) return;
     regions = value.slice(0, 3).filter(rect => rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite));
     updateHitTest();
   });
-  ipcMain.on('lili:drag', (event, start) => {
+  ipcMain.on('lily:drag', (event, start) => {
     if (!isSender(event, pet)) return;
     if (start === true) {
       const cursor = screen.getCursorScreenPoint();
@@ -569,7 +587,7 @@ function configurePermissions() {
 
 async function start() {
   configureProtocol();
-  vault = credentialFile(join(app.getPath('userData'), 'deepseek.key'), safeStorage);
+  vault = credentialFile(join(app.getPath('userData'), credentialName), safeStorage);
   try {
     apiKey = await vault.load();
     if (apiKey) {
@@ -584,7 +602,7 @@ async function start() {
   createPet();
   configurePermissions();
   tray = new Tray(nativeImage.createFromPath(iconPath).resize({ width: 20, height: 20 }));
-  tray.setToolTip('栗栗');
+  tray.setToolTip('Lily');
   tray.on('click', showSettings);
   refreshPermissions();
   pruneTimer = setInterval(() => {
@@ -609,7 +627,7 @@ else {
     observations.clear();
   });
   void app.whenReady().then(start).catch(error => {
-    console.error('栗栗无法启动。', error);
+    console.error('Lily 无法启动。', error);
     app.exit(1);
   });
 }

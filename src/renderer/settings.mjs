@@ -8,6 +8,8 @@ const test = find('test-key');
 const save = find('save-key');
 const forget = find('forget-key');
 const feedback = find('feedback');
+const update = find('check-update');
+const updateFeedback = find('update-feedback');
 let configured = false;
 let busy = false;
 
@@ -58,24 +60,43 @@ input.addEventListener('input', () => {
   refreshControls();
 });
 reveal.addEventListener('click', () => showKey(input.type === 'password'));
-find('get-key').addEventListener('click', () => void window.lili.openKeyPage().catch(() => {
+find('get-key').addEventListener('click', () => void window.lily.openKeyPage().catch(() => {
   setFeedback('无法打开 DeepSeek 控制台。', 'error');
 }));
-test.addEventListener('click', () => void run('正在测试连接…', 'DeepSeek 连接正常', () => window.lili.testKey(input.value.trim())));
+test.addEventListener('click', () => void run('正在测试连接…', 'DeepSeek 连接正常', () => window.lily.testKey(input.value.trim())));
 form.addEventListener('submit', event => {
   event.preventDefault();
   if (!input.value.trim()) return;
   void run('正在保存密钥…', '密钥已保存', async () => {
-    await window.lili.saveKey(input.value);
+    await window.lily.saveKey(input.value);
     input.value = '';
     showKey(false);
   });
 });
 forget.addEventListener('click', () => void run('正在移除密钥…', '密钥已移除', async () => {
-  await window.lili.forgetKey();
+  await window.lily.forgetKey();
   input.value = '';
   showKey(false);
 }));
+
+update.addEventListener('click', async () => {
+  update.disabled = true;
+  updateFeedback.hidden = false;
+  updateFeedback.dataset.state = '';
+  updateFeedback.textContent = '正在检查更新…';
+  try {
+    const result = await window.lily.checkUpdate();
+    updateFeedback.dataset.state = 'ok';
+    if (result.kind === 'newer') updateFeedback.textContent = `发现 v${result.version}，已打开下载页。`;
+    else if (result.kind === 'current') updateFeedback.textContent = '当前已是最新版本。';
+    else updateFeedback.textContent = '已在浏览器打开 GitHub 发布页。';
+  } catch {
+    updateFeedback.dataset.state = 'error';
+    updateFeedback.textContent = '暂时无法检查更新，请稍后再试。';
+  } finally {
+    update.disabled = false;
+  }
+});
 
 icon(find('watch-icon'), 'eye');
 icon(find('get-key-icon'), 'arrow-up-right');
@@ -83,6 +104,7 @@ icon(find('feedback-icon'), 'plug');
 showKey(false);
 
 function render(state) {
+  find('app-version').textContent = `当前版本 v${state.version}`;
   if (configured !== state.configured) {
     configured = state.configured;
     if (!busy) setFeedback(configured ? '已保存密钥' : '尚未配置');
@@ -90,5 +112,5 @@ function render(state) {
   refreshControls();
 }
 
-window.lili.onState(render);
-render(await window.lili.state());
+window.lily.onState(render);
+render(await window.lily.state());
