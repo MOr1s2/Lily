@@ -84,7 +84,7 @@ register_app:
   IfFileExists "$AppDir\Lily.exe" 0 install_failed
   IfFileExists "$AppDir\resources\app.asar" 0 install_failed
   ClearErrors
-  SetOutPath "$AppDir"
+  SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Lily.lnk" "$AppDir\Lily.exe" "" "$AppDir\Lily.exe"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "Lily"

@@ -934,6 +934,7 @@ function wireIPC() {
       updateDownload = null;
       const shouldQuit = restart || quitAfterInstall;
       quitAfterInstall = false;
+      if (restart?.execPath) process.chdir(dirname(restart.execPath));
       if (restart) app.relaunch(restart);
       if (shouldQuit) app.quit();
     }

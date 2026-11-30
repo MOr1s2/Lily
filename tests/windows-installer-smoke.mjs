@@ -127,7 +127,7 @@ try {
   await createPackage(fixture, asarPath);
 
   child = spawn(join(previous, 'Lily.exe'), ['--user-data-dir=' + profile, '--disable-gpu', '--proxy-server=http://127.0.0.1:9'],
-    { stdio: 'ignore', windowsHide: true });
+    { cwd: previous, stdio: 'ignore', windowsHide: true });
   const reopened = await waitFor(async () => {
     const executable = join(next, 'Lily.exe').toLowerCase();
     return (await fixtureProcesses()).find(process => process.ExecutablePath?.toLowerCase() === executable);
