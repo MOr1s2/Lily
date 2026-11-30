@@ -12,6 +12,7 @@ import { Observations } from './observations.mjs';
 import { checkUpdate, downloadUpdate, LATEST_RELEASE_PAGE, UpdateCheckError } from './updates.mjs';
 import { fetchGitHubUpdate } from './update-http.mjs';
 import { installMacUpdate, macUpdateTarget } from './mac-update.mjs';
+import { installWindowsUpdate, pruneWindowsVersions, windowsUpdateTarget } from './windows-update.mjs';
 import { watchWindowsFullscreen } from './windows-fullscreen.mjs';
 import { Appearance, AppearanceError, editOutfit } from './appearance.mjs';
 import { editHyOutfit, outfitBackdrop } from './tokenhub.mjs';
@@ -736,7 +737,14 @@ function createPet() {
   pet.setContentProtection(true);
   if (process.platform === 'darwin') pet.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: false });
   prohibitNavigation(pet);
-  pet.once('ready-to-show', revealPet);
+  pet.once('ready-to-show', () => {
+    revealPet();
+    if (process.platform === 'win32' && app.isPackaged) {
+      void pruneWindowsVersions({
+        executable: process.execPath, version: state.version, localAppData: process.env.LOCALAPPDATA, profile: app.getPath('userData'),
+      }).catch(() => {});
+    }
+  });
   pet.on('move', () => {
     clearTimeout(moveTimer);
     moveTimer = setTimeout(() => {
@@ -796,7 +804,9 @@ function updateFetch(url, options) {
 }
 
 function updateTarget(asset) {
-  return process.platform === 'darwin' && app.isPackaged ? macUpdateTarget(process.execPath, asset) : null;
+  if (!app.isPackaged) return null;
+  if (process.platform === 'win32') return windowsUpdateTarget(process.env.LOCALAPPDATA, asset);
+  return process.platform === 'darwin' ? macUpdateTarget(process.execPath, asset) : null;
 }
 
 function wireIPC() {
@@ -900,7 +910,7 @@ function wireIPC() {
     const asset = updateAsset;
     const controller = new AbortController();
     const window = settings;
-    let restart = false;
+    let restart;
     updateDownload = controller;
     installingUpdate = install;
     const onProgress = progress => {
@@ -912,14 +922,19 @@ function wireIPC() {
       if (!install) return await downloadUpdate(asset, app.getPath('downloads'), updateFetch, controller.signal, onProgress);
       const target = await updateTarget(asset);
       if (!target) throw new Error('当前位置暂不支持直接安装。');
-      await installMacUpdate({ target, asset, version: asset.version, fetcher: updateFetch, signal: controller.signal, onProgress });
-      restart = true;
+      const options = { asset, fetcher: updateFetch, signal: controller.signal, onProgress };
+      if (process.platform === 'win32') {
+        restart = { execPath: await installWindowsUpdate({ localAppData: process.env.LOCALAPPDATA, ...options }) };
+      } else {
+        await installMacUpdate({ target, version: asset.version, ...options });
+        restart = {};
+      }
     } finally {
       installingUpdate = false;
       updateDownload = null;
       const shouldQuit = restart || quitAfterInstall;
       quitAfterInstall = false;
-      if (restart) app.relaunch();
+      if (restart) app.relaunch(restart);
       if (shouldQuit) app.quit();
     }
   };

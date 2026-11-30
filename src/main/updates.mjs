@@ -96,9 +96,9 @@ export async function checkUpdate(current, fetcher, platform = process.platform,
   const version = latest.join('.');
   const target = bundles[`${platform}-${arch}`];
   if (!target || !Array.isArray(release.assets)) return { kind: 'unavailable', version };
-  const formats = platform === 'darwin' ? ['dmg', 'zip'] : ['zip'];
+  const formats = platform === 'darwin' ? ['.dmg', '.zip'] : ['-setup.exe', '.zip'];
   for (const format of formats) {
-    const name = `Lily-${version}-${target}.${format}`;
+    const name = `Lily-${version}-${target}${format}`;
     const url = `${DOWNLOAD_ROOT}/${release.tag_name}/${name}`;
     const match = release.assets.find(item =>
       item?.name === name && item.browser_download_url === url && item.state === 'uploaded' &&

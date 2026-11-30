@@ -19,6 +19,7 @@ const { devDependencies, scripts, ...manifest } = JSON.parse(await readFile(join
 const macHost = process.platform === 'darwin';
 const localZips = process.env.LILY_ELECTRON_ZIP_DIR;
 const macSigner = process.env.LILY_MAC_CODESIGN;
+const nsisCompiler = process.env.LILY_MAKENSIS || 'makensis';
 const targets = {
   'win-x64': { platform: 'win32', arch: 'x64' },
   'mac-universal': { platform: 'darwin', arch: 'universal' },
@@ -66,6 +67,29 @@ async function writeDmg(bundle, target, work) {
   try {
     await run('hdiutil', ['create', '-volname', 'Lily', '-fs', 'HFS+', '-format', 'UDZO', '-srcfolder', contents, temporary]);
     await rename(temporary, destination);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+  console.log(destination);
+  return destination;
+}
+
+async function writeWindowsInstaller(bundle, target, icon) {
+  const destination = join(output, `Lily-${manifest.version}-${target}-setup.exe`);
+  const temporary = `${destination}.${process.pid}.tmp.exe`;
+  const option = process.platform === 'win32' ? '/' : '-';
+  try {
+    await run(nsisCompiler, [
+      `${option}DLILY_VERSION=${manifest.version}`,
+      `${option}DLILY_BUNDLE=${bundle}`,
+      `${option}DLILY_SETUP=${temporary}`,
+      `${option}DLILY_ICON=${icon}`,
+      join(root, 'scripts', 'windows-installer.nsi'),
+    ]);
+    await rename(temporary, destination);
+  } catch (error) {
+    if (error.code === 'ENOENT') throw new Error('Install NSIS or set LILY_MAKENSIS to the makensis executable.');
+    throw error;
   } finally {
     await rm(temporary, { force: true });
   }
@@ -134,6 +158,7 @@ try {
     if (mac && macSigner) await run(macSigner, ['sign', join(bundle, 'Lily.app')], { maxBuffer: 4 * 1024 * 1024 });
     else if (mac && macHost) await run('codesign', ['--force', '--deep', '--sign', '-', join(bundle, 'Lily.app')]);
     archives.push(await writeZip(bundle, target));
+    if (!mac) archives.push(await writeWindowsInstaller(bundle, target, options.icon));
     if (mac && macHost) archives.push(await writeDmg(bundle, target, work));
   }
   await writeUpdateManifest(archives);
