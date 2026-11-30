@@ -1,7 +1,7 @@
 {
   "name": "lily-desktop",
   "productName": "Lily",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "private": true,
   "description": "带语音对话和全屏观察的桌面伴侣",
   "type": "module",

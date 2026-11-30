@@ -12,6 +12,8 @@ const update = find('check-update');
 const download = find('download-update');
 const progress = find('update-progress');
 const updateFeedback = find('update-feedback');
+const updateMessage = find('update-message');
+const releasePage = find('release-page');
 let configured = false;
 let busy = false;
 
@@ -81,10 +83,11 @@ forget.addEventListener('click', () => void run('正在移除密钥…', '密钥
   showKey(false);
 }));
 
-function setUpdateFeedback(message, tone = '') {
-  updateFeedback.hidden = false;
+function setUpdateFeedback(message, tone = '', showReleasePage = false) {
+  updateMessage.textContent = message;
+  releasePage.hidden = !showReleasePage;
   updateFeedback.dataset.state = tone;
-  updateFeedback.textContent = message;
+  updateFeedback.hidden = false;
 }
 
 update.addEventListener('click', async () => {
@@ -92,15 +95,13 @@ update.addEventListener('click', async () => {
   download.hidden = true;
   setUpdateFeedback('正在检查更新…');
   try {
-    const result = await window.lily.checkUpdate();
+    const result = await window.lily.checkUpdate().catch(() => ({ kind: 'error' }));
     if (result.kind === 'newer') {
       setUpdateFeedback(`发现新版本 v${result.version}。`, 'ok');
       download.hidden = false;
     } else if (result.kind === 'current') setUpdateFeedback('当前已是最新版本。', 'ok');
-    else if (result.kind === 'error') setUpdateFeedback(result.message, 'error');
+    else if (result.kind === 'error') setUpdateFeedback('检查更新失败。', 'error', true);
     else setUpdateFeedback(`发现 v${result.version}，适用于当前系统的安装包暂不可用。`);
-  } catch {
-    setUpdateFeedback('暂时无法检查更新，请稍后再试。', 'error');
   } finally {
     update.disabled = false;
   }
@@ -126,7 +127,6 @@ download.addEventListener('click', async () => {
 });
 window.lily.onUpdateProgress(value => { progress.value = value; });
 
-icon(find('watch-icon'), 'eye');
 icon(find('get-key-icon'), 'arrow-up-right');
 icon(find('feedback-icon'), 'plug');
 showKey(false);

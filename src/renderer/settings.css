@@ -3,8 +3,7 @@ main { display: grid; gap: 16px; max-width: 590px; margin-inline: auto; padding:
 .header { display: flex; align-items: center; gap: 12px; }
 .header img { border: 1px solid var(--edge); border-radius: 12px; }
 .header h1 { font-size: 24px; line-height: 1.25; font-weight: 650; }
-.header p, .note, .observation p, dt { color: var(--muted); }
-.header p, .note { font-size: 12px; }
+.note { color: var(--muted); font-size: 12px; }
 .card { background: var(--surface); border: 1px solid var(--edge); border-radius: 13px; padding: 16px; }
 #configuration { display: grid; gap: 14px; }
 .field { display: grid; gap: 7px; }
@@ -14,9 +13,6 @@ main { display: grid; gap: 16px; max-width: 590px; margin-inline: auto; padding:
 .key-input input { min-width: 0; flex: 1; padding: 8px 10px; border: 1px solid var(--edge); border-radius: 8px; background: var(--paper); }
 .key-input input::placeholder { color: var(--muted); }
 .icon-button { display: grid; place-items: center; width: 38px; }
-.models { display: grid; gap: 5px; padding: 12px 0 0; border-top: 1px solid var(--edge); font-size: 12px; }
-.models div { display: flex; justify-content: space-between; gap: 8px; }
-.models dd { text-align: right; }
 button { min-height: 34px; padding: 5px 11px; border: 1px solid var(--edge); border-radius: 7px; background: var(--paper); }
 button:hover:enabled { background: var(--wash); }
 .text-button { display: inline-flex; padding: 2px 0; min-height: 0; align-items: center; gap: 3px; border: 0; background: none; color: var(--moss); font-size: 12px; }
@@ -30,14 +26,13 @@ button:hover:enabled { background: var(--wash); }
 .feedback { display: flex; align-items: center; gap: 6px; min-height: 20px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .feedback[data-state="ok"] { color: var(--moss); }
 .feedback[data-state="error"] { color: light-dark(#943d33, #ffb1a7); }
-.observation { display: flex; gap: 10px; }
-#watch-icon { color: var(--moss); margin-top: 3px; }
-.observation p { margin-top: 4px; font-size: 12px; }
 .updates { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 12px; }
 .updates :is(.feedback, progress) { grid-column: 1 / -1; }
 .updates progress { width: 100%; height: 8px; accent-color: var(--moss); }
 .update-actions { display: flex; gap: 6px; }
 #download-update { border-color: var(--moss); background: var(--moss); color: var(--on-moss); }
+#update-feedback { flex-wrap: wrap; }
+#release-page { color: light-dark(#1e56a4, #9cc5ff); text-underline-offset: 2px; }
 
 @media (max-width: 390px) {
   main { padding: 17px; }

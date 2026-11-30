@@ -7,7 +7,9 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 const RELEASE_API = 'https://api.github.com/repos/MOr1s2/Lily/releases/latest';
-const DOWNLOAD_ROOT = 'https://github.com/MOr1s2/Lily/releases/download';
+const RELEASES = 'https://github.com/MOr1s2/Lily/releases';
+export const LATEST_RELEASE_PAGE = `${RELEASES}/latest`;
+const DOWNLOAD_ROOT = `${RELEASES}/download`;
 const UPDATE_CHECK_TIMEOUT_MS = 15_000;
 const bundles = {
   'darwin-arm64': 'mac-universal',

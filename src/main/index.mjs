@@ -9,7 +9,7 @@ import { ANALYSIS_INTERVAL_MS, CAPTURE_INTERVAL_MS, RETENTION_MS, SCREEN_HEIGHT,
 import { DEEPSEEK_SETTINGS, DeepSeek, DeepSeekError, safeLink, speechLines, userIssue } from './deepseek.mjs';
 import { credentialFile, normalizeKey } from './credentials.mjs';
 import { Observations } from './observations.mjs';
-import { checkUpdate, downloadUpdate, UpdateCheckError } from './updates.mjs';
+import { checkUpdate, downloadUpdate, LATEST_RELEASE_PAGE, UpdateCheckError } from './updates.mjs';
 import { fetchGitHubUpdate } from './update-http.mjs';
 import { watchWindowsFullscreen } from './windows-fullscreen.mjs';
 
@@ -411,9 +411,12 @@ const preferences = { preload: join(here, 'preload.cjs'), sandbox: true, context
   backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' };
 const iconPath = join(source, 'renderer', 'assets', 'lily.png');
 
-function prohibitNavigation(win) {
+function prohibitNavigation(win, externalPage) {
   win.webContents.on('will-navigate', event => event.preventDefault());
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (externalPage && url === externalPage) void shell.openExternal(externalPage).catch(() => {});
+    return { action: 'deny' };
+  });
 }
 
 function revealPet() {
@@ -442,11 +445,11 @@ function restorePet() {
 function showSettings() {
   if (state.hidden) return;
   if (!settings || settings.isDestroyed()) {
-    settings = new BrowserWindow({ width: 510, height: 665, minWidth: 340, minHeight: 490,
+    settings = new BrowserWindow({ width: 510, height: 510, minWidth: 340, minHeight: 490,
       title: 'Lily · 设置', icon: iconPath, show: false, webPreferences: preferences,
     });
     settings.setContentProtection(true);
-    prohibitNavigation(settings);
+    prohibitNavigation(settings, LATEST_RELEASE_PAGE);
     settings.once('ready-to-show', () => { if (!state.hidden) settings?.show(); });
     settings.on('closed', () => { settings = null; });
     void settings.loadURL(settingsPage);
@@ -590,7 +593,7 @@ function wireIPC() {
   handle('forget-key', () => updateKey(null), 'settings');
   handle('key-page', () => shell.openExternal(DEEPSEEK_SETTINGS), 'settings');
   handle('check-update', async () => {
-    if (checkingUpdate || updateDownload) return { kind: 'error', message: '正在检查或下载更新。' };
+    if (checkingUpdate || updateDownload) return { kind: 'error' };
     checkingUpdate = true;
     updateAsset = null;
     try {
@@ -598,7 +601,7 @@ function wireIPC() {
       updateAsset = asset;
       return result;
     } catch (error) {
-      if (error instanceof UpdateCheckError) return { kind: 'error', message: error.message };
+      if (error instanceof UpdateCheckError) return { kind: 'error' };
       throw error;
     } finally {
       checkingUpdate = false;

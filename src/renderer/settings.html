@@ -12,10 +12,7 @@
   <main>
     <header class="header">
       <img src="./assets/lily.png" width="44" height="44" alt="">
-      <div>
-        <h1>Lily</h1>
-        <p>语音对话、屏幕观察与联网搜索</p>
-      </div>
+      <h1>Lily</h1>
     </header>
     <form id="configuration" class="card" autocomplete="off">
       <div class="field">
@@ -29,10 +26,6 @@
         </div>
         <p id="key-note" class="note">密钥由系统加密保存在本机。</p>
       </div>
-      <dl class="models">
-        <div><dt>对话与画面</dt><dd>deepseek-flash</dd></div>
-        <div><dt>语音播报</dt><dd>Stella 女声</dd></div>
-      </dl>
       <div class="feedback" role="status" aria-live="polite">
         <span id="feedback-icon"></span>
         <span id="feedback">尚未配置</span>
@@ -45,13 +38,6 @@
         </div>
       </div>
     </form>
-    <section class="card observation" aria-labelledby="observation-heading">
-      <span id="watch-icon"></span>
-      <div>
-        <h2 id="observation-heading">屏幕观察</h2>
-        <p>开启后，每秒采集一帧桌宠所在的整个显示器，等比补边到 1920 × 1080。每 5 秒向 DeepSeek 发送一批，每批最多 5 帧。画面和摘要在本机内存中最多保留 30 分钟。</p>
-      </div>
-    </section>
     <section class="card updates" aria-labelledby="version-heading">
       <div>
         <h2 id="version-heading">版本</h2>
@@ -61,7 +47,10 @@
         <button id="check-update" type="button">检查更新</button>
         <button id="download-update" type="button" hidden>下载更新</button>
       </div>
-      <p id="update-feedback" class="feedback" role="status" hidden></p>
+      <p id="update-feedback" class="feedback" role="status" hidden>
+        <span id="update-message"></span>
+        <a id="release-page" href="https://github.com/MOr1s2/Lily/releases/latest" target="_blank" rel="noopener noreferrer" hidden>查看 GitHub Release</a>
+      </p>
       <progress id="update-progress" max="100" value="0" aria-label="更新下载进度" hidden></progress>
     </section>
   </main>
