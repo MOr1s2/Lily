@@ -7,6 +7,7 @@ import test from 'node:test';
 import { DeepSeek, DeepSeekError, readReply, speechLines, userIssue } from '../src/main/deepseek.mjs';
 import { Observations } from '../src/main/observations.mjs';
 import { checkUpdate, downloadUpdate, UpdateCheckError } from '../src/main/updates.mjs';
+import { fetchGitHubUpdate } from '../src/main/update-http.mjs';
 import { fitCapture, RETENTION_MS } from '../src/shared/policy.mjs';
 import { VoiceActivity } from '../src/shared/vad.mjs';
 
@@ -156,6 +157,24 @@ test('the update check distinguishes network failures and GitHub limits', async 
   ]) {
     await assert.rejects(checkUpdate('0.1.4', fetcher), { constructor: UpdateCheckError, message });
   }
+});
+
+test('the trusted-system retry stays on GitHub HTTPS and preserves hostname failures', async () => {
+  const primary = new Response('test');
+  const url = 'https://api.github.com/repos/MOr1s2/Lily/releases/latest';
+  let proxyLookups = 0;
+  const resolveProxy = async () => { proxyLookups++; return 'SOCKS 127.0.0.1:1080'; };
+  assert.equal(await fetchGitHubUpdate(url, {}, async () => primary, resolveProxy), primary);
+  for (const [address, message] of [
+    [url, 'net::ERR_CERT_COMMON_NAME_INVALID'],
+    [url, 'net::ERR_CERT_DATE_INVALID'],
+    [url.replace('https:', 'http:'), 'net::ERR_CERT_AUTHORITY_INVALID'],
+    ['https://example.com', 'net::ERR_CERT_AUTHORITY_INVALID'],
+  ]) {
+    const error = new Error(message);
+    await assert.rejects(fetchGitHubUpdate(address, {}, async () => { throw error; }, resolveProxy), value => value === error);
+  }
+  assert.equal(proxyLookups, 0);
 });
 
 test('an update download verifies the file and preserves existing downloads and the DMG extension', async t => {

@@ -10,6 +10,7 @@ import { DEEPSEEK_SETTINGS, DeepSeek, DeepSeekError, safeLink, speechLines, user
 import { credentialFile, normalizeKey } from './credentials.mjs';
 import { Observations } from './observations.mjs';
 import { checkUpdate, downloadUpdate, UpdateCheckError } from './updates.mjs';
+import { fetchGitHubUpdate } from './update-http.mjs';
 import { watchWindowsFullscreen } from './windows-fullscreen.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -520,6 +521,10 @@ function isSender(event, win) {
     event.senderFrame === win.webContents.mainFrame && event.senderFrame.url.startsWith(`${origin}/`);
 }
 
+function updateFetch(url, options) {
+  return fetchGitHubUpdate(url, options, net.fetch, address => session.defaultSession.resolveProxy(address));
+}
+
 function wireIPC() {
   const handle = (channel, handler, role = 'pet') => ipcMain.handle(`lily:${channel}`, (event, ...args) => {
     if ((role !== 'settings' && isSender(event, pet)) || (role !== 'pet' && isSender(event, settings))) {
@@ -589,7 +594,7 @@ function wireIPC() {
     checkingUpdate = true;
     updateAsset = null;
     try {
-      const { asset, ...result } = await checkUpdate(state.version, net.fetch);
+      const { asset, ...result } = await checkUpdate(state.version, updateFetch);
       updateAsset = asset;
       return result;
     } catch (error) {
@@ -605,7 +610,7 @@ function wireIPC() {
     const window = settings;
     updateDownload = controller;
     try {
-      return await downloadUpdate(updateAsset, app.getPath('downloads'), net.fetch, controller.signal, progress => {
+      return await downloadUpdate(updateAsset, app.getPath('downloads'), updateFetch, controller.signal, progress => {
         if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
           window.webContents.send('lily:update-progress', progress);
         }
