@@ -1,7 +1,7 @@
 {
   "name": "lili-desktop",
   "productName": "栗栗",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "带语音对话和全屏观察的桌面伴侣",
   "type": "module",

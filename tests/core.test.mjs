@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DeepSeek, DeepSeekError, readReply, speechLines } from '../src/main/deepseek.mjs';
+import { DeepSeek, DeepSeekError, readReply, speechLines, userIssue } from '../src/main/deepseek.mjs';
 import { Observations } from '../src/main/observations.mjs';
 import { fitCapture, RETENTION_MS } from '../src/shared/policy.mjs';
 import { VoiceActivity } from '../src/shared/vad.mjs';
@@ -91,4 +91,21 @@ test('the pet speaks one cleaned sentence at a time and links only web citations
   assert.deepEqual(speechLines(answer.text), ['第一句。', '第二句见 文档。']);
   const client = new DeepSeek('local-test-key', async () => new Response(null, { status: 401 }));
   return assert.rejects(client.test(), error => error instanceof DeepSeekError && error.status === 401);
+});
+
+test('timeouts, rate limits and invalid synthesized audio have distinct status colors', async () => {
+  const timedOut = new DeepSeek('local-test-key', async () => { throw new DOMException('Timeout', 'TimeoutError'); });
+  await assert.rejects(timedOut.test(), error => {
+    assert.deepEqual(userIssue(error), { level: 'red', message: 'DeepSeek 响应超时，稍后再试。' });
+    return true;
+  });
+
+  const limited = new DeepSeek('local-test-key', async () => new Response(null, { status: 429 }));
+  await assert.rejects(limited.test(), error => userIssue(error).level === 'yellow' && error.status === 429);
+
+  const badAudio = new DeepSeek('local-test-key', async () => new Response(new Uint8Array([0])));
+  await assert.rejects(badAudio.speak('测试'), error => {
+    assert.deepEqual(userIssue(error), { level: 'green', message: 'DeepSeek 返回的语音无法播放。' });
+    return true;
+  });
 });

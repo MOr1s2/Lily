@@ -54,14 +54,13 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
   border-right: 1px solid var(--edge);
 }
 
-.bubble[data-phase="idle"] { align-items: center; }
 .bubble[data-phase="speaking"] { width: 308px; }
-.bubble[data-phase="thinking"] { color: var(--moss); }
+.bubble[data-phase="thinking"] { align-items: center; min-height: 36px; padding: 7px 12px; }
 .bubble-content { min-width: 0; }
 #message { overflow-wrap: anywhere; }
-.status-dot { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: var(--muted); }
-.bubble[data-observing="true"] .status-dot { background: var(--moss); }
-#bubble-icon:has(svg) { margin-top: 3px; color: var(--moss); }
+#bubble-icon { color: var(--moss); }
+.bubble[data-phase="speaking"] #bubble-icon { margin-top: 3px; }
+.bubble[data-phase="thinking"] .lucide { width: 20px; height: 20px; }
 
 #sources { display: grid; gap: 2px; margin-top: 5px; }
 #sources button {
@@ -104,5 +103,41 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
 .controls:is([data-visible], :has(:focus-visible)) { opacity: 1; pointer-events: auto; translate: 0 0; }
 .controls button { display: grid; place-items: center; width: 31px; height: 31px; border: 0; border-radius: 7px; padding: 0; background: transparent; }
 .controls button:is(:hover, [aria-pressed="true"]) { background: var(--wash); color: var(--moss); }
+
+.status-light {
+  display: grid;
+  place-items: center;
+  flex: 0 0 25px;
+  margin-right: 2px;
+  border-radius: 6px;
+  color: light-dark(#28734a, #8bd4a7);
+}
+.status-light[data-level="yellow"] { color: light-dark(#906312, #efc267); }
+.status-light[data-level="red"] { color: light-dark(#bc3436, #fc9085); }
+.status-light:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.status-dot { width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
+
+.status-details {
+  position: absolute;
+  z-index: 1;
+  right: 0;
+  bottom: calc(100% + 8px);
+  width: max-content;
+  max-width: min(276px, calc(100vw - 35px));
+  margin: 0;
+  padding: 8px 11px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 3px 12px var(--shadow);
+  color: var(--ink);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  list-style: none;
+  visibility: hidden;
+  pointer-events: none;
+}
+.status-light:is(:hover, :focus-visible) .status-details { visibility: visible; }
+.status-details li + li { margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--edge); }
 
 @media (prefers-reduced-motion: reduce) { .controls { transition: none; } }

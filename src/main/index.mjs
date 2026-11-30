@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ANALYSIS_INTERVAL_MS, CAPTURE_INTERVAL_MS, RETENTION_MS, SCREEN_HEIGHT, SCREEN_WIDTH } from '../shared/policy.mjs';
-import { DEEPSEEK_SETTINGS, DeepSeek, DeepSeekError, safeLink, speechLines, userMessage } from './deepseek.mjs';
+import { DEEPSEEK_SETTINGS, DeepSeek, DeepSeekError, safeLink, speechLines, userIssue, userMessage } from './deepseek.mjs';
 import { credentialFile, normalizeKey } from './credentials.mjs';
 import { Observations } from './observations.mjs';
 import { watchWindowsFullscreen } from './windows-fullscreen.mjs';
@@ -18,9 +18,12 @@ const settingsPage = `${origin}/renderer/settings.html`;
 const observations = new Observations();
 const analyses = new Set();
 const observationUpdates = new EventEmitter();
+const missingKey = { level: 'red', message: '请先在设置中保存 DeepSeek API Key。' };
+const microphonePermission = { level: 'yellow', message: '请在系统设置中允许栗栗访问麦克风。' };
+const screenPermission = { level: 'yellow', message: '请在系统设置中允许栗栗录制屏幕，再开启观察。' };
 const state = {
   configured: false, micOn: false, micEpoch: 0, watchOn: false, watchEpoch: 0,
-  sourceId: null, phase: 'idle', text: '', sources: [], notice: '', watchIssue: '',
+  sourceId: null, phase: 'idle', text: '', sources: [], issues: { key: missingKey },
 };
 let pet, settings, tray, vault, client, apiKey, turn, captureDisplay;
 let fullscreen = false;
@@ -28,7 +31,7 @@ let openingMic = false;
 let openingObservation = false;
 let credentialChange = false;
 let replyId = 0;
-let noteTimer, watchTimer, windowTimer, pruneTimer, moveTimer, stopFullscreen;
+let watchTimer, windowTimer, pruneTimer, moveTimer, stopFullscreen;
 let panelSignature, ignored, drag;
 let regions = [];
 let history = [];
@@ -58,19 +61,30 @@ function publish() {
   }
 }
 
-function notice(message) {
-  clearTimeout(noteTimer);
-  state.notice = message;
-  publish();
-  if (message) noteTimer = setTimeout(() => {
-    state.notice = '';
-    publish();
-  }, 6800);
+function setIssue(area, issue) {
+  const previous = state.issues[area];
+  if (previous?.level === issue?.level && previous?.message === issue?.message) return false;
+  if (issue) state.issues[area] = issue;
+  else delete state.issues[area];
+  return true;
+}
+
+function refreshPermissions() {
+  if (process.platform !== 'darwin' && process.platform !== 'win32') return;
+  const update = (type, issue) => {
+    const access = systemPreferences.getMediaAccessStatus(type);
+    const ungranted = ['not-determined', 'denied', 'restricted'].includes(access);
+    const changed = setIssue(`${type}Permission`, ungranted ? issue : null);
+    if (changed && access === 'granted' && state.issues[type] === issue) setIssue(type, null);
+    return changed;
+  };
+  const micChanged = update('microphone', microphonePermission);
+  const screenChanged = process.platform === 'darwin' && update('screen', screenPermission);
+  if (micChanged || screenChanged) publish();
 }
 
 function requireKey() {
   if (client) return true;
-  notice('请先在设置中保存 DeepSeek API Key。');
   showSettings();
   return false;
 }
@@ -90,11 +104,12 @@ async function toggleMic() {
   try {
     const permitted = process.platform !== 'darwin' || await systemPreferences.askForMediaAccess('microphone');
     if (epoch !== state.micEpoch) return;
-    if (!permitted) return notice('请在系统设置中允许栗栗访问麦克风。');
-    state.micOn = true;
-    notice('');
+    state.micOn = permitted;
+    setIssue('microphone', permitted ? null : microphonePermission);
+    if (permitted && process.platform === 'darwin') setIssue('microphonePermission', null);
+    publish();
   } catch {
-    if (epoch === state.micEpoch) notice('麦克风权限无法打开，请检查系统设置。');
+    if (epoch === state.micEpoch && setIssue('microphone', { level: 'yellow', message: '麦克风权限无法打开，请检查系统设置。' })) publish();
   } finally {
     if (epoch === state.micEpoch) openingMic = false;
   }
@@ -105,12 +120,12 @@ function petDisplay() {
   return screen.getDisplayNearestPoint({ x: bounds.x + bounds.width - 95, y: bounds.y + Math.floor(bounds.height / 2) });
 }
 
-function stopObservation() {
+function stopObservation(issue = null) {
   openingObservation = false;
   state.watchEpoch++;
   state.watchOn = false;
   state.sourceId = null;
-  state.watchIssue = '';
+  setIssue('observation', issue);
   captureDisplay = undefined;
   clearInterval(watchTimer);
   for (const request of analyses) request.abort();
@@ -132,14 +147,18 @@ async function startObservation() {
     if (epoch !== state.watchEpoch) return;
     const selected = screens.find(item => item.display_id === String(display.id))
       ?? (screens.length === 1 && screen.getAllDisplays().length === 1 ? screens[0] : null);
-    if (!selected) return notice('无法获取当前显示器，请检查屏幕录制权限。');
+    if (!selected) {
+      if (setIssue('screen', { level: 'yellow', message: '无法获取当前显示器，请检查屏幕录制权限。' })) publish();
+      return;
+    }
     captureDisplay = display.id;
     state.sourceId = selected.id;
     state.watchOn = true;
     watchTimer = setInterval(analyzeScreen, ANALYSIS_INTERVAL_MS);
-    notice('');
+    setIssue('screen', null);
+    publish();
   } catch {
-    if (epoch === state.watchEpoch) notice('无法开始屏幕观察，请检查系统录屏权限。');
+    if (epoch === state.watchEpoch && setIssue('screen', { level: 'yellow', message: '无法开始屏幕观察，请检查系统录屏权限。' })) publish();
   } finally {
     if (epoch === state.watchEpoch) openingObservation = false;
   }
@@ -165,24 +184,15 @@ async function analyzeScreen() {
     if (summary) observationUpdates.emit('updated');
     if (at >= lastObservationResult) {
       lastObservationResult = at;
-      if (state.watchIssue) {
-        state.watchIssue = '';
-        publish();
-      }
+      if (setIssue('observation', null)) publish();
     }
   } catch (error) {
-    if (!analyses.has(request)) return;
-    if ([401, 402, 403].includes(error.status)) {
-      stopObservation();
-      notice(userMessage(error));
-    } else if (at >= lastObservationResult) {
-      lastObservationResult = at;
-      const message = userMessage(error);
-      if (state.watchIssue !== message) {
-        state.watchIssue = message;
-        publish();
-      }
-    }
+    if (!analyses.has(request) || at < lastObservationResult) return;
+    lastObservationResult = at;
+    const issue = userIssue(error);
+    if ([401, 402, 403].includes(error?.status)) {
+      stopObservation(issue);
+    } else if (setIssue('observation', issue)) publish();
   } finally {
     analyses.delete(request);
   }
@@ -209,15 +219,15 @@ function prune() {
   history = history.filter(exchange => exchange.until > now && (exchange.screenUntil === null || exchange.screenUntil > now));
 }
 
-function finishReply(job, message = '') {
+function finishReply(job, issue = null) {
   if (!job || turn !== job) return;
   job.abort.abort();
   turn = null;
   state.phase = 'idle';
   state.text = '';
   state.sources = [];
-  if (message) notice(message);
-  else publish();
+  setIssue('voice', issue);
+  publish();
 }
 
 async function screenContext(question, epoch, signal) {
@@ -239,11 +249,11 @@ async function submitVoice(epoch, value) {
   const job = { id: ++replyId, abort: new AbortController(), api: client, audio: new Map(), last: -1 };
   turn = job;
   state.phase = 'thinking';
-  notice('');
+  publish();
   try {
     const question = await job.api.transcribe(wav, job.abort.signal);
     if (!question) {
-      finishReply(job, '没有听清，请再说一次。');
+      finishReply(job, { level: 'green', message: '没有听清，请再说一次。' });
       return null;
     }
     const usedScreen = state.watchEpoch;
@@ -256,7 +266,7 @@ async function submitVoice(epoch, value) {
     const response = await job.api.answer(question, messages, context, job.abort.signal);
     if (turn !== job) return null;
     const sentences = speechLines(response.text);
-    if (!sentences.length) throw new DeepSeekError('DeepSeek 没有返回可播报的回复。');
+    if (!sentences.length) throw new DeepSeekError('DeepSeek 没有返回可播报的回复。', { level: 'green' });
     job.sentences = sentences;
     job.sources = response.sources;
     const now = Date.now();
@@ -268,7 +278,7 @@ async function submitVoice(epoch, value) {
     }
     return { id: job.id, count: sentences.length };
   } catch (error) {
-    if (turn === job) finishReply(job, userMessage(error));
+    if (turn === job) finishReply(job, userIssue(error));
     return null;
   }
 }
@@ -280,7 +290,7 @@ async function replyAudio(id, index) {
   try {
     return await job.audio.get(index);
   } catch (error) {
-    if (turn === job) job.audioError = userMessage(error);
+    if (turn === job) job.audioError = userIssue(error);
     return null;
   }
 }
@@ -306,14 +316,14 @@ function replyWaiting(id, index) {
 
 function mediaError(type, epoch, reason) {
   if (type === 'mic' && state.micOn && epoch === state.micEpoch) {
+    setIssue('microphone', reason === 'NotAllowedError' ? microphonePermission : { level: 'yellow', message: '麦克风已断开或不可用。' });
     stopMic();
-    notice(reason === 'NotAllowedError' ? '请在系统设置中允许栗栗访问麦克风。' : '麦克风已断开或不可用。');
   }
   if (type === 'display' && state.watchOn && epoch === state.watchEpoch) {
-    stopObservation();
     const needsPermission = reason === 'NotAllowedError' ||
       (process.platform === 'darwin' && systemPreferences.getMediaAccessStatus('screen') !== 'granted');
-    notice(needsPermission ? '请在系统设置中允许栗栗录制屏幕，再开启观察。' : '屏幕采集已停止，请重新开启观察。');
+    setIssue('screen', needsPermission ? screenPermission : { level: 'yellow', message: '屏幕采集已停止，请重新开启观察。' });
+    stopObservation();
   }
 }
 
@@ -452,7 +462,7 @@ function wireIPC() {
   handle('reply-waiting', replyWaiting);
   handle('reply-done', (id, failed) => {
     if (turn?.id === id) {
-      const problem = failed ? '语音设备无法播放，请检查输出设备。' : turn.audioError;
+      const problem = failed ? { level: 'green', message: '语音设备无法播放，请检查输出设备。' } : turn.audioError;
       finishReply(turn, problem);
     }
   });
@@ -480,7 +490,9 @@ function wireIPC() {
       apiKey = key;
       client = key ? new DeepSeek(key, net.fetch) : null;
       state.configured = Boolean(client);
-      notice('');
+      setIssue('key', client ? null : missingKey);
+      setIssue('voice', null);
+      publish();
     } finally {
       credentialChange = false;
     }
@@ -525,9 +537,12 @@ async function start() {
   vault = credentialFile(join(app.getPath('userData'), 'deepseek.key'), safeStorage);
   try {
     apiKey = await vault.load();
-    if (apiKey) client = new DeepSeek(apiKey, net.fetch);
+    if (apiKey) {
+      client = new DeepSeek(apiKey, net.fetch);
+      setIssue('key', null);
+    }
   } catch {
-    state.notice = '无法读取系统密钥，请在设置中重新保存。';
+    setIssue('key', { level: 'red', message: '无法读取系统密钥，请在设置中重新保存。' });
   }
   state.configured = Boolean(client);
   wireIPC();
@@ -536,7 +551,11 @@ async function start() {
   tray = new Tray(nativeImage.createFromPath(iconPath).resize({ width: 20, height: 20 }));
   tray.setToolTip('栗栗');
   tray.on('click', showSettings);
-  pruneTimer = setInterval(prune, CAPTURE_INTERVAL_MS);
+  refreshPermissions();
+  pruneTimer = setInterval(() => {
+    prune();
+    refreshPermissions();
+  }, CAPTURE_INTERVAL_MS);
   publish();
 }
 
@@ -546,7 +565,7 @@ else {
   app.on('activate', revealPet);
   app.on('window-all-closed', () => {});
   app.on('before-quit', () => {
-    for (const id of [noteTimer, watchTimer, windowTimer, pruneTimer, moveTimer]) clearTimeout(id);
+    for (const id of [watchTimer, windowTimer, pruneTimer, moveTimer]) clearTimeout(id);
     stopFullscreen?.();
     for (const request of analyses) request.abort();
     turn?.abort.abort();

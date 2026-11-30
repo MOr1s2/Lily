@@ -6,8 +6,11 @@ const find = id => document.getElementById(id);
 const pet = find('pet');
 const character = find('character');
 const controls = find('controls');
+const statusLight = find('status-light');
+const statusDetails = find('status-details');
 const bubble = find('bubble');
 const badge = find('bubble-icon');
+const content = find('bubble-content');
 const text = find('message');
 const sources = find('sources');
 const micButton = find('mic');
@@ -16,12 +19,14 @@ const settingsButton = find('settings');
 const player = new SpeechPlayer();
 let state, hideTimer, activePointer;
 let working = false;
+let controlFailed = false;
 const mediaError = (type, epoch, reason) => { void window.lili.mediaError(type, epoch, reason).catch(() => {}); };
 const mic = new Microphone(handleSpeech, mediaError);
 const capture = new ScreenCapture(window.lili.pushFrame, mediaError);
 
 function hitRegions() {
-  const elements = [character, bubble];
+  const elements = [character];
+  if (!bubble.hidden) elements.push(bubble);
   if (controls.hasAttribute('data-visible') || controls.querySelector(':focus-visible')) elements.push(controls);
   window.lili.hitRegions(elements.map(element => {
     const { x, y, width, height } = element.getBoundingClientRect();
@@ -83,24 +88,42 @@ function setToggle(button, active, name, onIcon, offIcon) {
   icon(button, active ? onIcon : offIcon);
 }
 
+function renderStatus() {
+  const issues = Object.values(state?.issues ?? {});
+  if (controlFailed) issues.push({ level: 'yellow', message: '操作未完成，请再试一次。' });
+  const priority = { red: 0, yellow: 1, green: 2 };
+  issues.sort((a, b) => priority[a.level] - priority[b.level]);
+  const messages = new Set(issues.map(issue => issue.message));
+  statusLight.dataset.level = issues[0]?.level ?? 'green';
+  statusLight.setAttribute('aria-label', messages.size ? '桌宠状态' : '桌宠状态正常');
+  statusDetails.hidden = messages.size === 0;
+  statusDetails.replaceChildren(...Array.from(messages, message => {
+    const item = document.createElement('li');
+    item.textContent = message;
+    return item;
+  }));
+  if (messages.size) statusLight.setAttribute('aria-describedby', statusDetails.id);
+  else statusLight.removeAttribute('aria-describedby');
+}
+
 function render(next) {
   const last = state;
   state = next;
   setToggle(micButton, next.micOn, '麦克风', 'mic', 'mic-off');
   setToggle(observeButton, next.watchOn, '屏幕观察', 'eye', 'eye-off');
+  renderStatus();
+  const thinking = next.phase === 'thinking';
+  const speaking = next.phase === 'speaking';
+  bubble.hidden = !thinking && !speaking;
   bubble.dataset.phase = next.phase;
-  bubble.dataset.observing = String(next.watchOn && !next.watchIssue);
-  badge.classList.toggle('status-dot', next.phase === 'idle');
-  if (next.phase === 'thinking') icon(badge, 'ellipsis');
-  else if (next.phase === 'speaking') icon(badge, 'volume-2');
-  else badge.replaceChildren();
-
-  if (next.phase === 'speaking') text.textContent = next.text;
-  else if (next.phase === 'thinking') text.textContent = '思考中';
-  else text.textContent = next.notice || next.watchIssue || (next.watchOn ? '观察中' : '观察已关闭');
+  if (thinking) bubble.setAttribute('aria-label', '思考中');
+  else bubble.removeAttribute('aria-label');
+  if (!bubble.hidden) icon(badge, thinking ? 'ellipsis' : 'volume-2');
+  content.hidden = !speaking;
+  text.textContent = speaking ? next.text : '';
 
   sources.replaceChildren();
-  for (const item of next.sources) {
+  for (const item of speaking ? next.sources : []) {
     const link = document.createElement('button');
     const label = document.createElement('span');
     const marker = document.createElement('span');
@@ -112,7 +135,7 @@ function render(next) {
     link.addEventListener('click', () => void window.lili.openCitation(item.url).catch(() => {}));
     sources.append(link);
   }
-  sources.hidden = next.sources.length === 0;
+  sources.hidden = sources.childElementCount === 0;
 
   if (last?.phase === 'speaking' && next.phase === 'idle') player.stop();
   mic.pause(working || next.phase !== 'idle');
@@ -162,9 +185,12 @@ function connect(button, call) {
     button.disabled = true;
     try {
       await call();
+      controlFailed = false;
     } catch {
-      text.textContent = '操作未完成，请再试一次。';
+      controlFailed = true;
+      showControls(true);
     } finally {
+      renderStatus();
       button.disabled = false;
     }
   });
