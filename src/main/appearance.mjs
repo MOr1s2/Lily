@@ -4,14 +4,59 @@ import { readLocalState, writeLocalState } from './local-state.mjs';
 
 const width = 312;
 const height = 944;
-const editWidth = 1024;
-const editHeight = 1536;
+export const outfitSize = Object.freeze({ width: 1024, height: 1536 });
+const { width: editWidth, height: editHeight } = outfitSize;
 const portraitWidth = Math.round(width * editHeight / height);
 const portraitX = (editWidth - portraitWidth) / 2;
 const colorPattern = /^#[0-9a-f]{6}$/i;
 const empty = { hair: null, outfit: null };
 
 export class AppearanceError extends Error {}
+
+function closeColor(pixels, offset, color, tolerance) {
+  return color.every((value, channel) => Math.abs(pixels[offset + channel] - value) <= tolerance);
+}
+
+function restoreTransparency(pixels, original, backdrop) {
+  const corners = [0, (width - 1) * 4, (height - 1) * width * 4, pixels.length - 4];
+  if (corners.every(offset => pixels[offset + 3] <= 8)) return;
+
+  const background = [...pixels.subarray(0, 3)];
+  if (!corners.every(offset => closeColor(pixels, offset, backdrop, 70) && closeColor(pixels, offset, background, 32))) {
+    // Without a reliable background color, reuse the original silhouette.
+    for (let i = 0; i < pixels.length; i += 4) {
+      const alpha = original[i + 3] / 255;
+      for (let channel = 0; channel < 4; channel++) pixels[i + channel] = Math.round(pixels[i + channel] * alpha);
+    }
+    return;
+  }
+
+  // Remove the flat background connected to the border and preserve garment colors enclosed by it.
+  const queue = new Int32Array(width * height);
+  let tail = 0;
+  function clear(index) {
+    const offset = index * 4;
+    if (pixels[offset + 3] === 0 || !closeColor(pixels, offset, background, 48)) return;
+    pixels.fill(0, offset, offset + 4);
+    queue[tail++] = index;
+  }
+  for (let x = 0; x < width; x++) {
+    clear(x);
+    clear((height - 1) * width + x);
+  }
+  for (let y = 1; y < height - 1; y++) {
+    clear(y * width);
+    clear((y + 1) * width - 1);
+  }
+  for (let head = 0; head < tail; head++) {
+    const index = queue[head];
+    const x = index % width;
+    if (x > 0) clear(index - 1);
+    if (x < width - 1) clear(index + 1);
+    if (index >= width) clear(index - width);
+    if (index < queue.length - width) clear(index + width);
+  }
+}
 
 export class Appearance {
   #nativeImage;
@@ -91,29 +136,40 @@ export class Appearance {
     return this.#image(pixels);
   }
 
-  editInput() {
+  editInput(backdrop) {
     const current = this.#render(this.#current) ?? this.#base;
-    const dimensions = { width: editWidth, height: editHeight };
     const scaled = { width: portraitWidth, height: editHeight };
     const source = this.#bitmap(current, scaled);
-    const areas = this.#bitmap(this.#outfitMask, scaled);
-    const image = Buffer.alloc(editWidth * editHeight * 4);
-    const mask = Buffer.alloc(image.length);
-    for (let i = 3; i < mask.length; i += 4) mask[i] = 255;
+    const image = Buffer.alloc(editWidth * editHeight * 4, backdrop ? Buffer.from([...backdrop, 255]) : 0);
+    const mask = backdrop ? null : Buffer.alloc(image.length, Buffer.from([0, 0, 0, 255]));
+    const areas = mask && this.#bitmap(this.#outfitMask, scaled);
     for (let y = 0; y < editHeight; y++) {
       const start = y * portraitWidth * 4;
       const next = (y * editWidth + portraitX) * 4;
-      source.copy(image, next, start, start + portraitWidth * 4);
-      for (let x = 0; x < portraitWidth; x++) mask[next + x * 4 + 3] = 255 - areas[start + x * 4 + 3];
+      if (mask) {
+        source.copy(image, next, start, start + portraitWidth * 4);
+        for (let x = 0; x < portraitWidth * 4; x += 4) mask[next + x + 3] = 255 - areas[start + x + 3];
+      } else {
+        for (let x = 0; x < portraitWidth * 4; x += 4) {
+          const uncovered = 1 - source[start + x + 3] / 255;
+          for (let channel = 0; channel < 3; channel++) {
+            image[next + x + channel] = Math.round(source[start + x + channel] + backdrop[channel] * uncovered);
+          }
+        }
+      }
     }
-    return { image: this.#image(image, dimensions).toPNG(), mask: this.#image(mask, dimensions).toPNG() };
+    return {
+      image: this.#image(image, outfitSize).toPNG(),
+      mask: mask && this.#image(mask, outfitSize).toPNG(),
+    };
   }
 
-  #merge(result) {
+  #merge(result, backdrop) {
     const edited = this.#readImage(result, editWidth, editHeight);
     const crop = edited.crop({ x: portraitX, y: 0, width: portraitWidth, height: editHeight });
     const change = this.#bitmap(crop, { width, height });
     const image = this.#bitmap(this.#base);
+    if (backdrop) restoreTransparency(change, image, backdrop);
     const mask = this.#bitmap(this.#outfitMask);
     let area = 0;
     let visible = 0;
@@ -130,12 +186,12 @@ export class Appearance {
     return this.#image(image).toPNG().toString('base64');
   }
 
-  apply({ kind, hair, result }, signal) {
+  apply({ kind, hair, result, backdrop }, signal) {
     const commit = this.#queue.then(async () => {
       signal?.throwIfAborted();
       const next = kind === 'reset' ? empty : kind === 'undo' ? this.#previous : {
         hair: hair ?? this.#current.hair,
-        outfit: result ? this.#merge(result) : this.#current.outfit,
+        outfit: result ? this.#merge(result, backdrop) : this.#current.outfit,
       };
       if (!next || (next.hair === this.#current.hair && next.outfit === this.#current.outfit)) return false;
       const png = this.#render(next)?.toPNG() ?? null;
@@ -150,14 +206,17 @@ export class Appearance {
   }
 }
 
-const outfitRules = `编辑参考图中同一位成年动漫角色的穿搭，任何明确要求的服装风格均可，包括用户明确要求不穿衣服。用户只说换一套时，选择一套与当前衣服不一样的搭配。保持原画构图、光线画风、脸部、发型、手部、姿势、比例及角色位置。只编辑遮罩指定区域，透明背景和留白位置保持一致。避免文字、水印或其他人物。`;
+export function outfitPrompt(request, backgroundRules) {
+  const clothing = request === '不穿衣服' ? '允许按用户的明确要求不穿衣服。' : '';
+  return `编辑参考图中同一位成年动漫角色的穿搭，任何明确要求的服装风格均可。${clothing}用户只说换一套时，选择一套与当前衣服不一样的搭配。保持原画构图、光线画风、脸部、发型、手部、姿势、比例及角色位置。${backgroundRules}不要加入额外文字或其他人物。\n本次用户指令：${request}`;
+}
 
 export async function editOutfit(key, input, request, fetcher, signal) {
   const body = new FormData();
   body.set('model', 'gpt-image-1');
   body.set('image', new Blob([input.image], { type: 'image/png' }), 'Lily.png');
   body.set('mask', new Blob([input.mask], { type: 'image/png' }), 'outfit.png');
-  body.set('prompt', `${outfitRules}\n本次用户指令：${request}`);
+  body.set('prompt', outfitPrompt(request, '只编辑遮罩指定区域，透明背景和留白位置保持一致。'));
   body.set('size', `${editWidth}x${editHeight}`);
   body.set('background', 'transparent');
   body.set('output_format', 'png');

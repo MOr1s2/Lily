@@ -27,9 +27,17 @@
         <p id="key-note" class="note">密钥由系统加密保存在本机。</p>
       </div>
       <div class="field">
+        <label for="image-provider">换装服务</label>
+        <select id="image-provider" disabled>
+          <option value="tokenhub">腾讯云混元</option>
+          <option value="openai">OpenAI</option>
+        </select>
         <div class="field-heading">
-          <label for="image-key">OpenAI 图像编辑 API Key</label>
-          <button class="text-button" id="forget-image-key" type="button" hidden>移除图像密钥</button>
+          <label for="image-key" id="image-key-label">TokenHub API Key</label>
+          <div class="field-actions">
+            <button class="text-button" id="get-image-key" type="button">获取图像密钥</button>
+            <button class="text-button" id="forget-image-key" type="button" hidden>移除图像密钥</button>
+          </div>
         </div>
         <div class="key-input">
           <input id="image-key" type="password" maxlength="512" placeholder="选填 · 用于语音换装" spellcheck="false" autocapitalize="off">

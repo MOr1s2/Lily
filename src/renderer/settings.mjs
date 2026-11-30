@@ -3,7 +3,9 @@ import { icon } from './icons.mjs';
 const find = id => document.getElementById(id);
 const form = find('configuration');
 const input = find('api-key');
+const imageProvider = find('image-provider');
 const imageInput = find('image-key');
+const imageKeyLabel = find('image-key-label');
 const reveal = find('reveal-key');
 const test = find('test-key');
 const save = find('save-key');
@@ -17,23 +19,28 @@ const updateFeedback = find('update-feedback');
 const updateMessage = find('update-message');
 const releasePage = find('release-page');
 let configured = false;
-let imageConfigured = false;
+let activeImageProvider = imageProvider.value;
+let imageConfigured = {};
 let busy = false;
 let installAvailable = false;
 
 function refreshControls() {
   const entered = Boolean(input.value.trim());
+  const provider = imageProvider.value;
+  const hasImageKey = imageConfigured[provider];
   input.placeholder = configured ? '已保存 · 填写可替换密钥' : '粘贴 DeepSeek API Key';
   input.readOnly = busy;
-  imageInput.placeholder = imageConfigured ? '已保存 · 填写可替换密钥' : '选填 · 用于语音换装';
+  imageKeyLabel.textContent = provider === 'tokenhub' ? 'TokenHub API Key' : 'OpenAI 图像编辑 API Key';
+  imageProvider.disabled = busy;
+  imageInput.placeholder = hasImageKey ? '已保存 · 填写可替换密钥' : '选填 · 用于语音换装';
   imageInput.readOnly = busy;
   reveal.disabled = busy || !entered;
   test.disabled = busy || (!entered && !configured);
-  save.disabled = busy || (!entered && !imageInput.value.trim());
+  save.disabled = busy || (!entered && !imageInput.value.trim() && provider === activeImageProvider);
   forget.disabled = busy;
   forget.hidden = !configured;
   forgetImage.disabled = busy;
-  forgetImage.hidden = !imageConfigured;
+  forgetImage.hidden = !hasImageKey;
 }
 
 function setFeedback(message, tone = '') {
@@ -72,22 +79,29 @@ input.addEventListener('input', () => {
   refreshControls();
 });
 imageInput.addEventListener('input', refreshControls);
+imageProvider.addEventListener('change', () => {
+  imageInput.value = '';
+  refreshControls();
+});
 reveal.addEventListener('click', () => showKey(input.type === 'password'));
 find('get-key').addEventListener('click', () => void window.lily.openKeyPage().catch(() => {
   setFeedback('无法打开 DeepSeek 控制台。', 'error');
 }));
+find('get-image-key').addEventListener('click', () => void window.lily.openImageKeyPage(imageProvider.value).catch(() => {
+  setFeedback('无法打开图像密钥页面。', 'error');
+}));
 test.addEventListener('click', () => void run('正在测试连接…', 'DeepSeek 连接正常', () => window.lily.testKey(input.value.trim())));
 form.addEventListener('submit', event => {
   event.preventDefault();
-  if (!input.value.trim() && !imageInput.value.trim()) return;
-  void run('正在保存密钥…', '密钥已保存', async () => {
+  if (save.disabled) return;
+  void run('正在保存设置…', '设置已保存', async () => {
     if (input.value.trim()) {
       await window.lily.saveKey(input.value);
       input.value = '';
       showKey(false);
     }
-    if (imageInput.value.trim()) {
-      await window.lily.saveImageKey(imageInput.value);
+    if (imageInput.value.trim() || imageProvider.value !== activeImageProvider) {
+      await window.lily.saveImageKey(imageProvider.value, imageInput.value.trim() || undefined);
       imageInput.value = '';
     }
   });
@@ -98,7 +112,7 @@ forget.addEventListener('click', () => void run('正在移除密钥…', '密钥
   showKey(false);
 }));
 forgetImage.addEventListener('click', () => void run('正在移除密钥…', '图像密钥已移除', async () => {
-  await window.lily.saveImageKey(null);
+  await window.lily.saveImageKey(imageProvider.value, null);
   imageInput.value = '';
 }));
 
@@ -173,6 +187,10 @@ function render(state) {
     if (!busy) setFeedback(configured ? '已保存密钥' : '尚未配置');
   }
   imageConfigured = state.imageConfigured;
+  if (activeImageProvider !== state.imageProvider) {
+    activeImageProvider = state.imageProvider;
+    imageProvider.value = activeImageProvider;
+  }
   refreshControls();
 }
 

@@ -8,9 +8,12 @@ main { display: grid; gap: 16px; max-width: 590px; margin-inline: auto; padding:
 #configuration { display: grid; gap: 14px; }
 .field { display: grid; gap: 7px; }
 .field-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px; }
+.field-actions { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .field label, h2 { font-size: 14px; font-weight: 650; }
 .key-input { display: flex; gap: 6px; }
-.key-input input { min-width: 0; flex: 1; padding: 8px 10px; border: 1px solid var(--edge); border-radius: 8px; background: var(--paper); }
+.key-input input, #image-provider { min-width: 0; padding: 8px 10px; border: 1px solid var(--edge); border-radius: 8px; background: var(--paper); }
+.key-input input { flex: 1; }
+#image-provider { font: inherit; color: inherit; }
 .key-input input::placeholder { color: var(--muted); }
 .icon-button { display: grid; place-items: center; width: 38px; }
 button { min-height: 34px; padding: 5px 11px; border: 1px solid var(--edge); border-radius: 7px; background: var(--paper); }

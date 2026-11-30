@@ -3,6 +3,7 @@ import test from 'node:test';
 import { editOutfit } from '../src/main/appearance.mjs';
 import { DeepSeek } from '../src/main/deepseek.mjs';
 import { Proactive, readObservation } from '../src/main/proactive.mjs';
+import { editHyOutfit, outfitBackdrop } from '../src/main/tokenhub.mjs';
 import { knownHairColor, voiceCommand } from '../src/main/voice-command.mjs';
 
 const exportTask = (status, details) => ({ key: '编辑器导出', title: '视频导出', status, evidence: '导出状态', ...details });
@@ -103,4 +104,69 @@ test('outfit editing sends only the art, mask and clothing instructions to the i
     return Response.json({ data: [{ b64_json: png.toString('base64') }] });
   });
   assert.deepEqual(result, png);
+});
+
+const tokenHubImage = 'https://aigc-output-image-file-123.cos.ap-guangzhou.myqcloud.com/Lily.png?q-signature=abc';
+const generatedImage = url => ({ choices: [{ delta: { type: 'image', image: { url } }, finish_reason: null }] });
+
+test('TokenHub edits the reference at the required size and downloads the final image without a key', async () => {
+  const input = { image: Buffer.from('reference') };
+  const output = Buffer.from('rendered');
+  let requests = 0;
+  const result = await editHyOutfit('tokenhub-test', input, '换上浅蓝色风衣', async (url, options) => {
+    requests++;
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.redirect, 'error');
+    if (requests === 2) {
+      assert.equal(url, tokenHubImage);
+      assert.equal(options.headers, undefined);
+      return new Response(output);
+    }
+    assert.equal(url, 'https://tokenhub.tencentmaas.com/v1/wand/hunyuan-image/v35-generation');
+    assert.equal(options.headers.Authorization, 'Bearer tokenhub-test');
+    const body = JSON.parse(options.body);
+    assert.equal(body.model, 'hy-image-v3.5-preview');
+    assert.equal(body.size, '1024x1536');
+    assert.equal(body.resize_max_pixels, 1024 * 1536);
+    assert.equal(body.messages.length, 1);
+    const { role, content } = body.messages[0];
+    assert.equal(role, 'user');
+    assert.match(content[0].text, /本次用户指令：换上浅蓝色风衣$/);
+    assert.doesNotMatch(content[0].text, /不穿衣服/);
+    assert.equal(content[1].image_url.url, 'data:image/png;base64,' + input.image.toString('base64'));
+    assert.equal(content.length, 2);
+    return Response.json({
+      ...generatedImage(tokenHubImage),
+      assembled_history: [{ role: 'tool', content: [{ type: 'image_url', image_url: { url: 'https://example.com/intermediate.png' } }] }],
+    });
+  });
+  assert.equal(requests, 2);
+  assert.deepEqual(result, output);
+  assert.notDeepEqual(outfitBackdrop('换一套绿色衣服'), outfitBackdrop('换一套蓝色衣服'));
+});
+
+test('TokenHub stops on moderation, invalid result addresses, or cancellation', async () => {
+  const input = { image: Buffer.from('reference') };
+  const request = async (response, message) => {
+    let requests = 0;
+    await assert.rejects(editHyOutfit('tokenhub-test', input, '换一套衣服', async () => {
+      requests++;
+      return response;
+    }), message);
+    assert.equal(requests, 1);
+  };
+  await request(new Response(null, { status: 401 }), /TokenHub API Key/);
+  await request(new Response(null, { status: 422 }), /内容审核/);
+  await request(Response.json({ error: { code: 'content_filter' } }), /内容审核/);
+  await request(Response.json(generatedImage('http://aigc-output-image-file-123.cos.ap-guangzhou.myqcloud.com/Lily.png')), /未返回可用/);
+  await request(Response.json(generatedImage('https://bucket.cos.ap-guangzhou.myqcloud.com.example.com/Lily.png')), /未返回可用/);
+
+  const cancel = new AbortController();
+  let requests = 0;
+  await assert.rejects(editHyOutfit('tokenhub-test', input, '换一套衣服', async () => {
+    requests++;
+    cancel.abort();
+    return Response.json(generatedImage(tokenHubImage));
+  }, cancel.signal), { name: 'AbortError' });
+  assert.equal(requests, 1);
 });
