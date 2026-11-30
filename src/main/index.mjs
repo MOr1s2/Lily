@@ -11,6 +11,7 @@ import { credentialFile, normalizeKey } from './credentials.mjs';
 import { Observations } from './observations.mjs';
 import { checkUpdate, downloadUpdate, LATEST_RELEASE_PAGE, UpdateCheckError } from './updates.mjs';
 import { fetchGitHubUpdate } from './update-http.mjs';
+import { installMacUpdate, macUpdateTarget } from './mac-update.mjs';
 import { watchWindowsFullscreen } from './windows-fullscreen.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -36,6 +37,8 @@ let openingObservation = false;
 let credentialChange = false;
 let updateAsset, updateDownload;
 let checkingUpdate = false;
+let installingUpdate = false;
+let quitAfterInstall = false;
 let replyId = 0;
 let watchTimer, windowTimer, pruneTimer, moveTimer, stopFullscreen;
 let panelSignature, ignored, drag;
@@ -427,6 +430,7 @@ function revealPet() {
 
 function hidePet() {
   if (state.hidden || !pet || pet.isDestroyed()) return;
+  if (installingUpdate) updateDownload?.abort();
   state.hidden = true;
   drag = null;
   pet.webContents.setAudioMuted(true);
@@ -530,6 +534,10 @@ function updateFetch(url, options) {
   return fetchGitHubUpdate(url, options, net.fetch, address => session.defaultSession.resolveProxy(address));
 }
 
+function updateTarget(asset) {
+  return process.platform === 'darwin' && app.isPackaged ? macUpdateTarget(process.execPath, asset) : null;
+}
+
 function wireIPC() {
   const handle = (channel, handler, role = 'pet') => ipcMain.handle(`lily:${channel}`, (event, ...args) => {
     if ((role !== 'settings' && isSender(event, pet)) || (role !== 'pet' && isSender(event, settings))) {
@@ -600,7 +608,11 @@ function wireIPC() {
     updateAsset = null;
     try {
       const { asset, ...result } = await checkUpdate(state.version, updateFetch);
-      updateAsset = asset;
+      if (asset) {
+        const installable = Boolean(await updateTarget(asset));
+        updateAsset = { ...asset, version: result.version };
+        return { ...result, installable };
+      }
       return result;
     } catch (error) {
       if (error instanceof UpdateCheckError) return { kind: 'error' };
@@ -609,21 +621,36 @@ function wireIPC() {
       checkingUpdate = false;
     }
   }, 'settings');
-  handle('download-update', async () => {
-    if (!updateAsset || updateDownload) throw new Error('更新正在下载或暂不可用。');
+  const performUpdate = async install => {
+    if (!updateAsset || updateDownload || checkingUpdate) throw new Error('更新正在下载或暂不可用。');
+    const asset = updateAsset;
     const controller = new AbortController();
     const window = settings;
+    let restart = false;
     updateDownload = controller;
+    installingUpdate = install;
+    const onProgress = progress => {
+      if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+        window.webContents.send('lily:update-progress', progress);
+      }
+    };
     try {
-      return await downloadUpdate(updateAsset, app.getPath('downloads'), updateFetch, controller.signal, progress => {
-        if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
-          window.webContents.send('lily:update-progress', progress);
-        }
-      });
+      if (!install) return await downloadUpdate(asset, app.getPath('downloads'), updateFetch, controller.signal, onProgress);
+      const target = await updateTarget(asset);
+      if (!target) throw new Error('当前位置暂不支持直接安装。');
+      await installMacUpdate({ target, asset, version: asset.version, fetcher: updateFetch, signal: controller.signal, onProgress });
+      restart = true;
     } finally {
+      installingUpdate = false;
       updateDownload = null;
+      const shouldQuit = restart || quitAfterInstall;
+      quitAfterInstall = false;
+      if (restart) app.relaunch();
+      if (shouldQuit) app.quit();
     }
-  }, 'settings');
+  };
+  handle('download-update', () => performUpdate(false), 'settings');
+  handle('install-update', () => performUpdate(true), 'settings');
   handle('citation', url => {
     const link = safeLink(url);
     if (link && state.sources.some(source => source.url === link)) return shell.openExternal(link);
@@ -672,7 +699,11 @@ async function start() {
   wireIPC();
   createPet();
   configurePermissions();
-  tray = new Tray(nativeImage.createFromPath(iconPath).resize({ width: 20, height: 20 }));
+  const trayIcon = process.platform === 'darwin'
+    ? nativeImage.createFromPath(join(source, 'renderer', 'assets', 'lilyTrayTemplate.png'))
+    : nativeImage.createFromPath(iconPath).resize({ width: 20, height: 20 });
+  if (process.platform === 'darwin') trayIcon.setTemplateImage(true);
+  tray = new Tray(trayIcon);
   tray.setToolTip('Lily');
   tray.on('click', () => {
     if (state.hidden) restorePet();
@@ -695,7 +726,13 @@ else {
   });
   app.on('activate', revealPet);
   app.on('window-all-closed', () => {});
-  app.on('before-quit', () => {
+  app.on('before-quit', event => {
+    if (installingUpdate) {
+      event.preventDefault();
+      quitAfterInstall = true;
+      updateDownload?.abort();
+      return;
+    }
     for (const id of [watchTimer, windowTimer, pruneTimer, moveTimer]) clearTimeout(id);
     stopFullscreen?.();
     updateConnectionIssue(null);

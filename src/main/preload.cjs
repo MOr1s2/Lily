@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('lily', {
   openKeyPage: () => invoke('key-page'),
   checkUpdate: () => invoke('check-update'),
   downloadUpdate: () => invoke('download-update'),
+  installUpdate: () => invoke('install-update'),
   onUpdateProgress: callback => {
     ipcRenderer.on('lily:update-progress', (_event, progress) => callback(progress));
   },

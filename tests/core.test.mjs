@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -8,6 +8,7 @@ import { DeepSeek, DeepSeekError, readReply, speechLines, userIssue } from '../s
 import { Observations } from '../src/main/observations.mjs';
 import { checkUpdate, downloadUpdate, UPDATE_MANIFEST_URL, UpdateCheckError } from '../src/main/updates.mjs';
 import { fetchGitHubUpdate } from '../src/main/update-http.mjs';
+import { macUpdateTarget, replaceMacBundle } from '../src/main/mac-update.mjs';
 import { fitCapture, RETENTION_MS } from '../src/shared/policy.mjs';
 import { VoiceActivity } from '../src/shared/vad.mjs';
 
@@ -245,4 +246,42 @@ test('an update download verifies the file and preserves existing downloads and 
   assert.equal(progress.at(-1), 100);
   await assert.rejects(downloadUpdate(asset, directory, async () => new Response(Buffer.alloc(payload.length))), /校验失败/);
   assert.deepEqual((await readdir(directory)).sort(), [filename, asset.name].sort());
+});
+
+test('macOS installation requires a verified DMG and a regular application bundle', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'lily-install-target-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const bundle = join(directory, 'Lily.app');
+  const executable = join(bundle, 'Contents', 'MacOS', 'Lily');
+  await mkdir(join(bundle, 'Contents', 'MacOS'), { recursive: true });
+  await writeFile(executable, 'test executable');
+  const image = { name: 'Lily-1.0.0-mac-universal.dmg', digest: `sha256:${'a'.repeat(64)}` };
+  assert.equal(await macUpdateTarget(executable, image), bundle);
+  assert.equal(await macUpdateTarget(executable, { ...image, name: 'lily.zip' }), null);
+  assert.equal(await macUpdateTarget(executable, { name: image.name }), null);
+  assert.equal(await macUpdateTarget(process.execPath, image), null);
+  if (process.platform !== 'win32') {
+    const alias = join(directory, 'Alias.app');
+    await symlink(bundle, alias, 'dir');
+    assert.equal(await macUpdateTarget(join(alias, 'Contents', 'MacOS', 'Lily'), image), null);
+  }
+});
+
+test('macOS bundle replacement restores the original when moving the verified update fails', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'lily-install-replace-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const current = join(directory, 'Lily.app');
+  const replacement = join(directory, 'Ready.app');
+  const backup = join(directory, 'Previous.app');
+  await mkdir(current);
+  await writeFile(join(current, 'version'), 'old');
+  assert.throws(() => replaceMacBundle(current, replacement, backup), { code: 'ENOENT' });
+  assert.equal(await readFile(join(current, 'version'), 'utf8'), 'old');
+  assert.deepEqual(await readdir(directory), ['Lily.app']);
+
+  await mkdir(replacement);
+  await writeFile(join(replacement, 'version'), 'new');
+  replaceMacBundle(current, replacement, backup);
+  assert.equal(await readFile(join(current, 'version'), 'utf8'), 'new');
+  assert.equal(await readFile(join(backup, 'version'), 'utf8'), 'old');
 });

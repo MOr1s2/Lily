@@ -16,6 +16,7 @@ const updateMessage = find('update-message');
 const releasePage = find('release-page');
 let configured = false;
 let busy = false;
+let installAvailable = false;
 
 function refreshControls() {
   const entered = Boolean(input.value.trim());
@@ -92,12 +93,15 @@ function setUpdateFeedback(message, tone = '', showReleasePage = false) {
 
 update.addEventListener('click', async () => {
   update.disabled = true;
+  installAvailable = false;
   download.hidden = true;
   setUpdateFeedback('正在检查更新…');
   try {
     const result = await window.lily.checkUpdate().catch(() => ({ kind: 'error' }));
     if (result.kind === 'newer') {
       setUpdateFeedback(`发现新版本 v${result.version}。`, 'ok');
+      installAvailable = result.installable;
+      download.textContent = installAvailable ? '下载并安装' : '下载更新';
       download.hidden = false;
     } else if (result.kind === 'current') setUpdateFeedback('当前已是最新版本。', 'ok');
     else if (result.kind === 'error') setUpdateFeedback('检查更新失败。', 'error', true);
@@ -108,24 +112,37 @@ update.addEventListener('click', async () => {
 });
 
 download.addEventListener('click', async () => {
+  const install = installAvailable;
   download.disabled = true;
   update.disabled = true;
   progress.hidden = false;
   progress.value = 0;
   setUpdateFeedback('正在下载更新…');
   try {
-    const filename = await window.lily.downloadUpdate();
-    setUpdateFeedback(`已保存 ${filename} 到「下载」文件夹。`, 'ok');
+    if (install) {
+      await window.lily.installUpdate();
+      setUpdateFeedback('正在重新打开 Lily…', 'ok');
+    } else {
+      const filename = await window.lily.downloadUpdate();
+      setUpdateFeedback(`已保存 ${filename} 到「下载」文件夹。`, 'ok');
+    }
     download.hidden = true;
   } catch {
-    setUpdateFeedback('下载更新失败，请重试。', 'error');
+    if (install) {
+      installAvailable = false;
+      download.textContent = '下载更新';
+      setUpdateFeedback('自动安装失败，可下载安装包。', 'error');
+    } else setUpdateFeedback('下载更新失败，请重试。', 'error');
   } finally {
     progress.hidden = true;
     download.disabled = false;
     update.disabled = false;
   }
 });
-window.lily.onUpdateProgress(value => { progress.value = value; });
+window.lily.onUpdateProgress(value => {
+  progress.value = value;
+  if (value === 100 && download.disabled && installAvailable) setUpdateFeedback('正在安装更新，完成后会重新打开 Lily…');
+});
 
 icon(find('get-key-icon'), 'arrow-up-right');
 icon(find('feedback-icon'), 'plug');
