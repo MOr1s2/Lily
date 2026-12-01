@@ -76,6 +76,10 @@ test('voice commands accept outfit, color, no clothes, restore and watch without
   });
   assert.deepEqual(voiceCommand('不穿也可以'), { kind: 'edit', outfit: '不穿衣服' });
   assert.equal(voiceCommand('把发色改成紫色，不穿衣服').outfit, '不穿衣服');
+  assert.deepEqual(voiceCommand('Lily，换成短款机车夹克，阔腿裤和帆布鞋，然后把发色改成浅金色。'), {
+    kind: 'edit', hair: '把发色改成浅金色', outfit: '换成短款机车夹克，阔腿裤和帆布鞋',
+  });
+  assert.equal(voiceCommand('把鞋换成白色帆布鞋').outfit, '把鞋换成白色帆布鞋');
   assert.deepEqual(voiceCommand('换回刚才那套。'), { kind: 'undo' });
   assert.deepEqual(voiceCommand('恢复默认形象'), { kind: 'reset' });
   assert.deepEqual(voiceCommand('帮我留意这个导出'), { kind: 'watch', target: '导出' });
@@ -86,6 +90,49 @@ test('voice commands accept outfit, color, no clothes, restore and watch without
   }
   assert.equal(knownHairColor('染成酒红色'), '#812740');
   assert.equal(knownHairColor('染成 #A0B1C2'), '#a0b1c2');
+});
+
+test('DeepSeek emits validated outfit changes, preserving the pieces the user did not change', async () => {
+  let output = {
+    top: { kind: 'jacket', length: 'cropped', fit: .28 },
+    bottom: { kind: 'wide_leg_pants', flare: .8 },
+    shoes: { kind: 'sneakers' },
+  };
+  let current = null;
+  let request = '换成短夹克、阔腿裤和帆布鞋';
+  const api = new DeepSeek('test-key', async (url, { body }) => {
+    assert.equal(url, 'https://api.deepseek.com/chat/completions');
+    const payload = JSON.parse(body);
+    assert.deepEqual(payload.response_format, { type: 'json_object' });
+    assert.equal(payload.tools, undefined);
+    assert.deepEqual(JSON.parse(payload.messages.at(-1).content), { request, current });
+    return Response.json({ choices: [{ message: { content: JSON.stringify(output) } }] });
+  });
+  current = await api.designOutfit(request, current);
+  assert.equal(current.top.length, 'cropped');
+  assert.equal(current.top.fit, .28);
+  assert.equal(current.bottom.kind, 'wide_leg_pants');
+  assert.equal(current.bottom.flare, .8);
+  assert.equal(current.shoes.kind, 'sneakers');
+
+  request = '把鞋换成乐福鞋';
+  output = { shoes: { kind: 'loafers', color: '#AB7061' } };
+  const updated = await api.designOutfit(request, current);
+  assert.deepEqual(updated.top, current.top);
+  assert.deepEqual(updated.bottom, current.bottom);
+  assert.deepEqual(updated.shoes, { kind: 'loafers', color: '#ab7061' });
+
+  for (const invalid of [
+    { top: { kind: 'jacket', svg: '<svg />' } },
+    { bottom: { kind: 'wide_leg_pants', flare: 2 } },
+    { shoes: { kind: 'sneakers', color: 'url(https://example.com/external.svg)' } },
+    { top: { kind: 'dress' } },
+  ]) {
+    output = invalid;
+    await assert.rejects(api.designOutfit(request, current), /暂时无法绘制/);
+  }
+  output = { unsupported: true };
+  await assert.rejects(api.designOutfit(request, current), /暂未支持/);
 });
 
 test('outfit editing sends only the art, mask and clothing instructions to the image provider', async () => {

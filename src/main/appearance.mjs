@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { readWardrobe } from '../shared/wardrobe.mjs';
 import { readLocalState, writeLocalState } from './local-state.mjs';
 
 const width = 312;
@@ -75,6 +76,7 @@ export class Appearance {
   }
 
   get png() { return this.#png; }
+  get wardrobe() { return typeof this.#current.outfit === 'object' ? this.#current.outfit : null; }
 
   async load(assets) {
     const [base, hairMask, outfitMask] = await Promise.all(['moon.png', 'hair-mask.png', 'outfit-mask.png']
@@ -101,8 +103,11 @@ export class Appearance {
 
   #readSnapshot(saved) {
     const hair = typeof saved?.hair === 'string' && colorPattern.test(saved.hair) ? saved.hair : null;
-    const outfit = typeof saved?.outfit === 'string' && saved.outfit.length <= 2_000_000 ? saved.outfit : null;
-    if (outfit) this.#readImage(Buffer.from(outfit, 'base64'), width, height);
+    let outfit = readWardrobe(saved?.outfit);
+    if (typeof saved?.outfit === 'string' && saved.outfit.length <= 2_000_000) {
+      outfit = saved.outfit;
+      if (outfit) this.#readImage(Buffer.from(outfit, 'base64'), width, height);
+    }
     return { hair, outfit };
   }
 
@@ -116,8 +121,9 @@ export class Appearance {
   }
 
   #render(snapshot) {
-    if (!snapshot.hair && !snapshot.outfit) return null;
-    const base = snapshot.outfit ? this.#readImage(Buffer.from(snapshot.outfit, 'base64'), width, height) : this.#base;
+    const raster = typeof snapshot.outfit === 'string' && snapshot.outfit;
+    if (!snapshot.hair && !raster) return null;
+    const base = raster ? this.#readImage(Buffer.from(raster, 'base64'), width, height) : this.#base;
     if (!snapshot.hair) return base;
     const pixels = this.#bitmap(base);
     const mask = this.#bitmap(this.#hairMask);
@@ -186,14 +192,18 @@ export class Appearance {
     return this.#image(image).toPNG().toString('base64');
   }
 
-  apply({ kind, hair, result, backdrop }, signal) {
+  apply({ kind, hair, result, backdrop, wardrobe }, signal) {
     const commit = this.#queue.then(async () => {
       signal?.throwIfAborted();
+      const drawnOutfit = wardrobe && Object.values(wardrobe).some(Boolean) ? wardrobe : null;
       const next = kind === 'reset' ? empty : kind === 'undo' ? this.#previous : {
         hair: hair ?? this.#current.hair,
-        outfit: result ? this.#merge(result, backdrop) : this.#current.outfit,
+        outfit: result ? this.#merge(result, backdrop) : wardrobe ? drawnOutfit : this.#current.outfit,
       };
-      if (!next || (next.hair === this.#current.hair && next.outfit === this.#current.outfit)) return false;
+      if (!next) return false;
+      const sameOutfit = next.outfit === this.#current.outfit ||
+        (wardrobe && JSON.stringify(next.outfit) === JSON.stringify(this.#current.outfit));
+      if (next.hair === this.#current.hair && sameOutfit) return false;
       const png = this.#render(next)?.toPNG() ?? null;
       await writeLocalState(this.#file, { current: next, previous: this.#current }, signal);
       this.#previous = this.#current;

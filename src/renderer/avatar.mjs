@@ -1,8 +1,14 @@
+import { renderWardrobe } from './wardrobe.mjs';
+
 // Based on the approved Moon artwork and face animation in the design draft.
 // Playback supplies a live open, round and spread pose rather than mock audio.
 export function startAvatar(canvas, speechPose) {
   const sprite = new Image();
+  const hairMask = new Image();
+  const wardrobeArt = new Image();
+  let source = sprite;
   let portrait = sprite;
+  let wardrobe = null;
   let revision = null;
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const ctx = canvas.getContext('2d');
@@ -110,10 +116,19 @@ export function startAvatar(canvas, speechPose) {
     return patch;
   }
 
+  function refreshPortrait() {
+    if (!source.naturalWidth || (wardrobe && (!hairMask.naturalWidth || !wardrobeArt.naturalWidth))) return;
+    portrait = wardrobe ? renderWardrobe(source, hairMask, wardrobeArt, wardrobe) : source;
+    previousFrame = '';
+  }
+
   sprite.addEventListener('load', () => {
     eyes = eyePositions.map(prepareEye);
     lipSkin = prepareLipSkin();
+    refreshPortrait();
   }, {once: true});
+  hairMask.addEventListener('load', refreshPortrait, {once: true});
+  wardrobeArt.addEventListener('load', refreshPortrait, {once: true});
   function drawBlink(ctx, lid, amount) {
     const {eye, patch, clean, aperture, curves} = lid;
     const w = patch.canvas.width;
@@ -205,6 +220,8 @@ export function startAvatar(canvas, speechPose) {
 
 
   sprite.src = new URL('./assets/moon.png', import.meta.url).href;
+  hairMask.src = new URL('./assets/hair-mask.png', import.meta.url).href;
+  wardrobeArt.src = new URL('./assets/wardrobe.png', import.meta.url).href;
 
   function draw(now) {
     requestAnimationFrame(draw);
@@ -227,19 +244,22 @@ export function startAvatar(canvas, speechPose) {
 
   requestAnimationFrame(draw);
   return next => {
-    if (next === revision) return;
-    revision = next;
-    if (next === null) {
-      portrait = sprite;
-      previousFrame = '';
+    const target = next?.revision ?? null;
+    if (target === revision) return;
+    revision = target;
+    if (!next?.png) {
+      source = sprite;
+      wardrobe = next?.wardrobe ?? null;
+      refreshPortrait();
       return;
     }
     const image = new Image();
     image.onload = () => {
-      if (revision !== next || image.naturalWidth !== canvas.width || image.naturalHeight !== canvas.height) return;
-      portrait = image;
-      previousFrame = '';
+      if (revision !== target || image.naturalWidth !== canvas.width || image.naturalHeight !== canvas.height) return;
+      source = image;
+      wardrobe = next.wardrobe;
+      refreshPortrait();
     };
-    image.src = new URL(`/appearance.png?revision=${next}`, import.meta.url).href;
+    image.src = new URL(`/appearance.png?revision=${target}`, import.meta.url).href;
   };
 }

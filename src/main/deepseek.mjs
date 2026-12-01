@@ -1,4 +1,5 @@
 import { MODEL } from '../shared/policy.mjs';
+import { readWardrobe, wardrobePrompt } from '../shared/wardrobe.mjs';
 import { readObservation } from './proactive.mjs';
 
 const API = 'https://api.deepseek.com';
@@ -159,6 +160,25 @@ export class DeepSeek {
     ], { limit: 24, signal, timeout: 10_000 });
     const value = typeof message.content === 'string' ? message.content.trim() : '';
     return /^#[a-f\d]{6}$/i.test(value) ? value.toLowerCase() : null;
+  }
+
+  async designOutfit(request, current, signal) {
+    const message = await this.#complete([
+      { role: 'system', content: wardrobePrompt },
+      { role: 'user', content: JSON.stringify({ request, current }) },
+    ], { jsonObject: true, limit: 600, timeout: 20_000, signal });
+    let input;
+    try {
+      input = JSON.parse(message.content);
+    } catch {
+      throw new DeepSeekError('暂时无法读到换装方案，请再说一次。', { level: 'yellow' });
+    }
+    if (input?.unsupported === true) {
+      throw new DeepSeekError('本地绘制暂未支持这套款式。可以试试夹克、裙装或长裤。', { level: 'yellow' });
+    }
+    const outfit = readWardrobe(input, current);
+    if (!outfit) throw new DeepSeekError('暂时无法绘制这套服装，请换一种描述。', { level: 'yellow' });
+    return outfit;
   }
 
   async answer(question, history, context, signal) {

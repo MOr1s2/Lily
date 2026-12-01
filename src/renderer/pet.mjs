@@ -111,7 +111,7 @@ function renderStatus() {
 function render(next) {
   const last = state;
   state = next;
-  if (next.appearance !== last?.appearance) showAppearance(next.appearance);
+  if (next.appearance?.revision !== last?.appearance?.revision) showAppearance(next.appearance);
   const micOn = !next.hidden && next.micOn;
   const watchOn = !next.hidden && next.watchOn;
   setToggle(micButton, micOn, '麦克风', 'mic', 'mic-off');

@@ -40,6 +40,9 @@ const imageServices = {
     edit: editOutfit,
   },
 };
+const localOutfitProvider = 'deepseek';
+const validImageProvider = provider => provider === localOutfitProvider ||
+  (typeof provider === 'string' && Object.hasOwn(imageServices, provider));
 const imageVaults = new Map();
 const imageKeys = new Map();
 const unreadableImageKeys = new Set();
@@ -53,7 +56,7 @@ const screenPermission = { level: 'yellow', message: '请在系统设置中允�
 const state = {
   version: app.getVersion(), configured: false, hidden: false, micOn: false, micEpoch: 0, watchOn: false, watchEpoch: 0,
   sourceId: null, phase: 'idle', text: '', sources: [], issues: { key: missingKey },
-  proactive: true, imageProvider: 'tokenhub', imageConfigured: { tokenhub: false, openai: false }, appearance: null,
+  proactive: true, imageProvider: localOutfitProvider, imageConfigured: { tokenhub: false, openai: false }, appearance: null,
 };
 let pet, settings, tray, vault, client, apiKey, connectionCheck, turn, captureDisplay;
 let appearance, appearanceEdit, appearanceNotice, background;
@@ -372,6 +375,12 @@ function cancelAppearance() {
   cancelBackground('appearance');
 }
 
+function refreshAppearance() {
+  const png = Boolean(appearance.png);
+  const wardrobe = appearance.wardrobe;
+  state.appearance = png || wardrobe ? { revision: ++appearanceRevision, png, wardrobe } : null;
+}
+
 async function editAppearance(command, api) {
   cancelAppearance();
   const request = new AbortController();
@@ -381,16 +390,18 @@ async function editAppearance(command, api) {
   const service = imageServices[provider];
   const imageKey = imageKeys.get(provider);
   try {
-    if (command.outfit && !imageKey) throw new AppearanceError(`换装需要在设置中保存 ${service.keyName} API Key。`);
+    if (command.outfit && service && !imageKey) throw new AppearanceError(`换装需要在设置中保存 ${service.keyName} API Key。`);
     const hair = command.hair ? knownHairColor(command.hair) ?? await api.hairColor(command.hair, signal) : null;
     if (command.hair && !hair) throw new AppearanceError('没有识别出要更换的发色，请说出颜色名。');
     signal.throwIfAborted();
     const backdrop = provider === 'tokenhub' && command.outfit ? outfitBackdrop(command.outfit) : null;
-    const result = command.outfit
-      ? await service.edit(imageKey, appearance.editInput(backdrop), command.outfit, net.fetch, signal)
-      : null;
-    const changed = await appearance.apply({ kind: command.kind, hair, result, backdrop }, signal);
-    if (changed) state.appearance = appearance.png ? ++appearanceRevision : null;
+    let result, wardrobe;
+    if (command.outfit) {
+      if (service) result = await service.edit(imageKey, appearance.editInput(backdrop), command.outfit, net.fetch, signal);
+      else wardrobe = await api.designOutfit(command.outfit, appearance.wardrobe, signal);
+    }
+    const changed = await appearance.apply({ kind: command.kind, hair, result, backdrop, wardrobe }, signal);
+    if (changed) refreshAppearance();
     if (appearanceEdit === request) {
       setIssue('appearance', null);
       const text = command.kind === 'reset' ? '已经恢复默认形象。'
@@ -400,9 +411,11 @@ async function editAppearance(command, api) {
     publish();
   } catch (error) {
     if (appearanceEdit === request && !signal.aborted) {
-      const message = error instanceof AppearanceError ? error.message
-        : error?.name === 'TimeoutError' ? '图像服务响应超时，请稍后再试。' : '暂时无法修改形象，请再试一次。';
-      if (setIssue('appearance', { level: 'red', message })) publish();
+      const issue = error instanceof DeepSeekError ? userIssue(error) : {
+        level: 'red', message: error instanceof AppearanceError ? error.message
+          : error?.name === 'TimeoutError' ? '换装请求超时，请稍后再试。' : '暂时无法修改形象，请再试一次。',
+      };
+      if (setIssue('appearance', issue)) publish();
     }
   } finally {
     if (appearanceEdit === request) appearanceEdit = null;
@@ -416,7 +429,9 @@ function refreshImageKeyIssue() {
 }
 
 async function updateImageSettings(provider, value) {
-  if (typeof provider !== 'string' || !Object.hasOwn(imageServices, provider)) throw new Error('请选择可用的换装服务。');
+  if (!validImageProvider(provider) || (provider === localOutfitProvider && value !== undefined)) {
+    throw new Error('请选择可用的换装服务。');
+  }
   if (imageKeyChange) throw new Error('正在保存换装设置，请稍后再试。');
   imageKeyChange = true;
   try {
@@ -647,7 +662,8 @@ const contentTypes = { '.html': 'text/html', '.css': 'text/css', '.mjs': 'text/j
 function configureProtocol() {
   protocol.handle('lily', async request => {
     const url = new URL(request.url);
-    if (url.host === 'app' && request.method === 'GET' && url.pathname === '/appearance.png' && appearance?.png) {
+    if (url.host === 'app' && request.method === 'GET' && url.pathname === '/appearance.png' &&
+        appearance?.png && url.searchParams.get('revision') === String(state.appearance?.revision)) {
       return new Response(appearance.png, { headers: {
         'Content-Type': 'image/png', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
       } });
@@ -1005,11 +1021,12 @@ async function start() {
     } else unreadableImageKeys.add(provider);
   }
   if (preferences.value && typeof preferences.value === 'object' && !Array.isArray(preferences.value)) localPreferences = preferences.value;
-  if (providers.includes(localPreferences.imageProvider)) state.imageProvider = localPreferences.imageProvider;
+  if (validImageProvider(localPreferences.imageProvider)) state.imageProvider = localPreferences.imageProvider;
   else if (state.imageConfigured.openai || unreadableImageKeys.has('openai')) state.imageProvider = 'openai';
+  else if (state.imageConfigured.tokenhub || unreadableImageKeys.has('tokenhub')) state.imageProvider = 'tokenhub';
   refreshImageKeyIssue();
   state.proactive = localPreferences.proactive !== false;
-  if (appearance.png) state.appearance = ++appearanceRevision;
+  refreshAppearance();
   if (portrait.status === 'rejected') setIssue('appearance', { level: 'yellow', message: '无法读取上次保存的形象。' });
   state.configured = Boolean(client);
   wireIPC();
