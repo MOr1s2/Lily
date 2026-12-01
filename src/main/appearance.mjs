@@ -16,6 +16,7 @@ const builtInOutfits = [
   { top: { kind: 'shirt' }, bottom: { kind: 'pleated_skirt' }, shoes: { kind: 'loafers' } },
   { top: { kind: 'dress' }, bottom: { kind: 'a_line_skirt' }, shoes: { kind: 'boots' } },
 ].map(outfit => readWardrobe(outfit));
+const presetNames = ['qipao', 'secretary', 'bunny', 'strapless', 'black-lace', 'ivory-drape'];
 const outfitKey = outfit => typeof outfit === 'string' ? outfit : JSON.stringify(outfit);
 const drawnOutfit = wardrobe => wardrobe && Object.values(wardrobe).some(Boolean) ? wardrobe : null;
 const sameAppearance = (a, b) => a.hair === b.hair && outfitKey(a.outfit) === outfitKey(b.outfit);
@@ -73,6 +74,7 @@ export class Appearance {
   #base;
   #hairMask;
   #outfitMask;
+  #presetImages = new Map();
   #current = empty;
   #previous = null;
   #preview = null;
@@ -94,11 +96,12 @@ export class Appearance {
   }
 
   async load(assets) {
-    const [base, hairMask, outfitMask] = await Promise.all(['moon.png', 'hair-mask.png', 'outfit-mask.png']
-      .map(name => readFile(join(assets, name))));
+    const files = ['moon.png', 'hair-mask.png', 'outfit-mask.png', ...presetNames.map(name => join('outfits', `${name}.png`))];
+    const [base, hairMask, outfitMask, ...presets] = await Promise.all(files.map(name => readFile(join(assets, name))));
     this.#base = this.#readImage(base, width, height);
     this.#hairMask = this.#readImage(hairMask, width, height);
     this.#outfitMask = this.#readImage(outfitMask, width, height);
+    this.#presetImages = new Map(presetNames.map((name, index) => [`preset:${name}`, this.#readImage(presets[index], width, height)]));
     const saved = await readLocalState(this.#file);
     if (saved) {
       const current = this.#readSnapshot(saved.current);
@@ -130,6 +133,7 @@ export class Appearance {
   }
 
   #readOutfit(value) {
+    if (this.#presetImages.has(value)) return value;
     if (typeof value === 'string' && value.length && value.length <= 2_000_000) {
       this.#readImage(Buffer.from(value, 'base64'), width, height);
       return value;
@@ -149,7 +153,7 @@ export class Appearance {
   #render(snapshot) {
     const raster = typeof snapshot.outfit === 'string' && snapshot.outfit;
     if (!snapshot.hair && !raster) return null;
-    const base = raster ? this.#readImage(Buffer.from(raster, 'base64'), width, height) : this.#base;
+    const base = raster ? this.#presetImages.get(raster) ?? this.#readImage(Buffer.from(raster, 'base64'), width, height) : this.#base;
     if (!snapshot.hair) return base;
     const pixels = this.#bitmap(base);
     const mask = this.#bitmap(this.#hairMask);
@@ -273,7 +277,8 @@ export class Appearance {
 
   randomOutfit() {
     return this.#enqueue(async () => {
-      const options = new Map([null, ...builtInOutfits, ...this.#savedOutfits].map(outfit => [outfitKey(outfit), outfit]));
+      const available = [null, ...builtInOutfits, ...this.#presetImages.keys(), ...this.#savedOutfits];
+      const options = new Map(available.map(outfit => [outfitKey(outfit), outfit]));
       options.delete(outfitKey(this.#displayed.outfit));
       const outfits = [...options.values()];
       const outfit = outfits[Math.floor(Math.random() * outfits.length)];

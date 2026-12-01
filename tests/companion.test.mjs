@@ -158,7 +158,31 @@ test('a spoken change generates an outfit and only a pending preview accepts con
 });
 
 const avatarAssets = fileURLToPath(new URL('../src/renderer/assets/', import.meta.url));
-const wardrobeImages = { createFromBuffer: () => ({ getSize: () => ({ width: 312, height: 944 }) }) };
+const wardrobeImages = {
+  createFromBuffer: bytes => ({ getSize: () => ({ width: 312, height: 944 }), toPNG: () => bytes }),
+};
+
+test('built-in painted outfits render from their own asset and survive a restart', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'lily-painted-outfits-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, 'appearance.json');
+  const state = new Appearance(wardrobeImages, file);
+  await state.load(avatarAssets);
+  let roll = 0;
+  t.mock.method(Math, 'random', () => roll);
+  const names = ['qipao', 'secretary', 'bunny', 'strapless', 'black-lace', 'ivory-drape'];
+  for (const [index, name] of names.entries()) {
+    roll = (3.5 + index) / 9;
+    await state.randomOutfit();
+    const saved = JSON.parse(await readFile(file, 'utf8'));
+    assert.equal(saved.current.outfit, `preset:${name}`);
+    assert.deepEqual(state.png, await readFile(join(avatarAssets, 'outfits', `${name}.png`)));
+    const restored = new Appearance(wardrobeImages, file);
+    await restored.load(avatarAssets);
+    assert.deepEqual(restored.png, state.png);
+    await state.apply({ kind: 'reset' });
+  }
+});
 
 test('outfit previews stay in memory, and only confirmed outfits join the random pool', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'lily-outfits-'));
