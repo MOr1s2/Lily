@@ -1,12 +1,15 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdtemp, readFile, readdir, rename, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { downloadUpdate } from './updates.mjs';
 
 const runInstaller = promisify(execFile);
+// Electron presents an ASAR as a directory through its usual fs API.
+const archiveLstat = process.versions.electron ? createRequire(import.meta.url)('original-fs').promises.lstat : lstat;
 const setupName = /^Lily-(\d+\.\d+\.\d+)-win-x64-setup\.exe$/;
 const versionDirectory = /^app-(\d+\.\d+\.\d+)$/;
 const digest = /^sha256:[0-9a-f]{64}$/i;
@@ -25,7 +28,7 @@ export function windowsUpdateTarget(localAppData, asset) {
 async function installedVersion(directory, version) {
   const [folder, stamp, executable, asar] = await Promise.all([
     lstat(directory), lstat(join(directory, '.lily-version')),
-    lstat(join(directory, 'Lily.exe')), lstat(join(directory, 'resources', 'app.asar')),
+    lstat(join(directory, 'Lily.exe')), archiveLstat(join(directory, 'resources', 'app.asar')),
   ]);
   return folder.isDirectory() && stamp.isFile() && executable.isFile() && asar.isFile() &&
     (await readFile(join(directory, '.lily-version'), 'utf8')).trim() === version;

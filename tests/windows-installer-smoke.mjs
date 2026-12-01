@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { createPackage, extractAll, extractFile } from '@electron/asar';
+import { extractAll, extractFile } from '@electron/asar';
+import { packager } from '@electron/packager';
 
 const run = promisify(execFile);
 const fileExists = path => lstat(path).then(() => true, () => false);
@@ -23,8 +24,8 @@ async function waitFor(check, message, timeout = 45_000) {
 
 // This runs inside the older packaged Electron fixture, using the production settings UI.
 async function exerciseUpdate({ manifest, source, log }) {
-  const { BrowserWindow, app, net, safeStorage } = await import('electron');
-  const { createReadStream } = await import('node:fs');
+  const { BrowserWindow, app, ipcMain, net, safeStorage } = await import('electron');
+  const { appendFileSync, createReadStream } = await import('node:fs');
   const { appendFile, writeFile } = await import('node:fs/promises');
   const { createHash } = await import('node:crypto');
   const { join } = await import('node:path');
@@ -35,10 +36,25 @@ async function exerciseUpdate({ manifest, source, log }) {
   net.fetch = async (url, options) => {
     if (url === release + '/latest/download/Lily-update.json') return Response.json(manifest);
     if (url === release + '/download/' + manifest.tag_name + '/' + target.name) {
+      await record('Serving the verified setup archive to the previous app');
       return new Response(Readable.toWeb(createReadStream(source, { signal: options.signal })));
     }
     if (url === 'https://api.deepseek.com/models') return Response.json({ data: [{ id: 'deepseek-flash' }] });
     throw new Error('Unexpected test request ' + url);
+  };
+  const handle = ipcMain.handle.bind(ipcMain);
+  ipcMain.handle = (channel, handler) => handle(channel, channel !== 'lily:install-update' ? handler : async (...args) => {
+    try {
+      return await handler(...args);
+    } catch (error) {
+      await record(error.stack);
+      throw error;
+    }
+  });
+  const relaunch = app.relaunch.bind(app);
+  app.relaunch = options => {
+    appendFileSync(log, 'Relaunching from the installed executable\n');
+    return relaunch(options);
   };
 
   async function retry(read) {
@@ -50,9 +66,8 @@ async function exerciseUpdate({ manifest, source, log }) {
     throw new Error('The packaged Lily window did not reach the expected state.');
   }
 
-  try {
-    await import('./index.mjs');
-    await app.whenReady();
+  async function startTest() {
+    await record('The previous app reached Electron ready');
     if (!app.isPackaged) throw new Error('Expected a packaged Windows client.');
     const encrypted = await safeStorage.encryptStringAsync('lily-native-update-fixture');
     await writeFile(join(app.getPath('userData'), 'deepseek.key'), encrypted);
@@ -74,9 +89,18 @@ async function exerciseUpdate({ manifest, source, log }) {
     })()`));
     await record('Verified Windows update offered in settings');
     await settings.webContents.executeJavaScript('document.getElementById("download-update").click()');
-  } catch (error) {
+  }
+
+  async function failed(error) {
     await record(error.stack);
     app.exit(1);
+  }
+  try {
+    await import('./index.mjs');
+    // The app's ESM entry point must finish evaluating before Electron can become ready.
+    void app.whenReady().then(startTest).catch(failed);
+  } catch (error) {
+    await failed(error);
   }
 }
 
@@ -112,24 +136,42 @@ try {
   assert(await fileExists(shortcut));
   assert(await fileExists(join(root, 'Uninstall.exe')));
   assert.equal((await readFile(join(next, '.lily-version'), 'utf8')).trim(), version);
-  await rename(next, previous);
-  const asarPath = join(previous, 'resources', 'app.asar');
   const fixture = join(work, 'fixture');
-  extractAll(asarPath, fixture);
+  extractAll(join(next, 'resources', 'app.asar'), fixture);
   const metadata = JSON.parse(await readFile(join(fixture, 'package.json'), 'utf8'));
   metadata.version = '0.0.1';
   metadata.main = 'src/main/update-fixture.mjs';
   await writeFile(join(fixture, 'package.json'), JSON.stringify(metadata));
-  await writeFile(join(fixture, 'src', 'main', 'update-fixture.mjs'),
-    `await (${exerciseUpdate.toString()})(${JSON.stringify({ manifest, source, log })});\n`);
+  const fixtureModule = [
+    "import { appendFileSync } from 'node:fs';",
+    `appendFileSync(${JSON.stringify(log)}, 'Launching the previous packaged version\\n');`,
+    `await (${exerciseUpdate.toString()})(${JSON.stringify({ manifest, source, log })});`,
+  ].join('\n');
+  await writeFile(join(fixture, 'src', 'main', 'update-fixture.mjs'), fixtureModule);
+  const project = JSON.parse(await readFile('package.json', 'utf8'));
+  // Package the old fixture with its own ASAR integrity metadata.
+  const [bundle] = await packager({
+    dir: fixture, out: join(work, 'bundles'), name: 'Lily', platform: 'win32', arch: 'x64',
+    electronVersion: project.devDependencies.electron, appVersion: metadata.version, asar: true, prune: false,
+    win32metadata: { CompanyName: 'Lily', ProductName: 'Lily' },
+  });
+  await cp(bundle, previous, { recursive: true });
   await writeFile(join(previous, '.lily-version'), metadata.version);
-  await rm(asarPath);
-  await createPackage(fixture, asarPath);
+  await rm(next, { recursive: true });
 
-  child = spawn(join(previous, 'Lily.exe'), ['--user-data-dir=' + profile, '--disable-gpu', '--proxy-server=http://127.0.0.1:9'],
-    { cwd: previous, stdio: 'ignore', windowsHide: true });
+  let launchError;
+  let output = '';
+  child = spawn(join(previous, 'Lily.exe'), ['--user-data-dir=' + profile, '--disable-gpu', '--no-sandbox',
+    '--enable-logging=stderr', '--proxy-server=http://127.0.0.1:9'],
+    { cwd: previous, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  child.on('error', error => { launchError = error; });
+  for (const pipe of [child.stdout, child.stderr]) pipe.on('data', chunk => { output = (output + chunk).slice(-8000); });
   const reopened = await waitFor(async () => {
+    if (launchError) throw launchError;
     const executable = join(next, 'Lily.exe').toLowerCase();
+    if (child.exitCode !== null && !await fileExists(executable)) {
+      throw new Error(`The previous app exited with code ${child.exitCode}.\n${output}`);
+    }
     return (await fixtureProcesses()).find(process => process.ExecutablePath?.toLowerCase() === executable);
   }, 'The updated Lily did not reopen.', 150_000);
   assert(reopened.CommandLine.includes(profile));
