@@ -115,6 +115,9 @@ const profile = join(work, 'profile with spaces');
 const log = join(work, 'update.log');
 const next = join(root, `app-${version}`);
 const previous = join(root, 'app-0.0.1');
+const nextExecutable = join(next, 'Lily.exe');
+const previousExecutable = join(previous, 'Lily.exe').toLowerCase();
+const nextExecutableKey = nextExecutable.toLowerCase();
 const shortcut = join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Lily.lnk');
 const preferences = JSON.stringify({ proactive: false, imageProvider: 'tokenhub' });
 const options = { windowsHide: true, timeout: 180_000 };
@@ -126,7 +129,10 @@ async function fixtureProcesses() {
   const encoded = Buffer.from(query, 'utf16le').toString('base64');
   const { stdout } = await run('powershell.exe', ['-NoProfile', '-EncodedCommand', encoded], { windowsHide: true, timeout: 10_000 });
   const result = stdout.trim() ? [JSON.parse(stdout)].flat() : [];
-  return result.filter(process => process.CommandLine?.includes(profile));
+  return result.filter(process => {
+    const executable = process.ExecutablePath?.toLowerCase();
+    return executable === nextExecutableKey || executable === previousExecutable;
+  });
 }
 
 try {
@@ -168,13 +174,13 @@ try {
   for (const pipe of [child.stdout, child.stderr]) pipe.on('data', chunk => { output = (output + chunk).slice(-8000); });
   const reopened = await waitFor(async () => {
     if (launchError) throw launchError;
-    const executable = join(next, 'Lily.exe').toLowerCase();
-    if (child.exitCode !== null && !await fileExists(executable)) {
+    if (child.exitCode !== null && !await fileExists(nextExecutable)) {
       throw new Error(`The previous app exited with code ${child.exitCode}.\n${output}`);
     }
-    return (await fixtureProcesses()).find(process => process.ExecutablePath?.toLowerCase() === executable);
+    return (await fixtureProcesses()).find(process =>
+      process.ExecutablePath?.toLowerCase() === nextExecutableKey && !process.CommandLine?.includes(' --type='));
   }, 'The updated Lily did not reopen.', 150_000);
-  assert(reopened.CommandLine.includes(profile));
+  assert(reopened.CommandLine?.includes(profile), 'The restarted app lost the original profile argument.');
   assert.match(await readFile(log, 'utf8'), /Verified Windows update offered in settings/);
   assert.equal(JSON.parse(extractFile(join(next, 'resources', 'app.asar'), 'package.json')).version, version);
   assert.equal(await readFile(join(profile, 'preferences.json'), 'utf8'), preferences);
@@ -185,6 +191,7 @@ try {
   assert(stdout.trim().endsWith(version));
   console.log('Verified native Windows Setup, settings-driven update, automatic relaunch, and unchanged preferences and encrypted key.');
 } catch (error) {
+  console.error(error);
   console.error(await readFile(log, 'utf8').catch(() => 'No fixture trace was recorded.'));
   throw error;
 } finally {

@@ -924,7 +924,9 @@ function wireIPC() {
       if (!target) throw new Error('当前位置暂不支持直接安装。');
       const options = { asset, fetcher: updateFetch, signal: controller.signal, onProgress };
       if (process.platform === 'win32') {
-        restart = { execPath: await installWindowsUpdate({ localAppData: process.env.LOCALAPPDATA, ...options }) };
+        const execPath = await installWindowsUpdate({ localAppData: process.env.LOCALAPPDATA, ...options });
+        // Electron drops the original arguments when a different executable is specified.
+        restart = { execPath, args: process.argv.slice(1) };
       } else {
         await installMacUpdate({ target, version: asset.version, ...options });
         restart = {};
