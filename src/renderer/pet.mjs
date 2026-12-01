@@ -1,6 +1,7 @@
 import { startAvatar } from './avatar.mjs';
 import { icon } from './icons.mjs';
 import { Microphone, ScreenCapture, SpeechPlayer } from './media.mjs';
+import { outfitSaveQuestion } from '../shared/wardrobe.mjs';
 
 const find = id => document.getElementById(id);
 const pet = find('pet');
@@ -13,8 +14,12 @@ const badge = find('bubble-icon');
 const content = find('bubble-content');
 const text = find('message');
 const sources = find('sources');
+const outfitChoices = find('outfit-actions');
 const micButton = find('mic');
 const observeButton = find('observe');
+const randomButton = find('random-outfit');
+const moreButton = find('more');
+const morePanel = find('more-panel');
 const settingsButton = find('settings');
 const hideButton = find('hide');
 const player = new SpeechPlayer();
@@ -28,18 +33,28 @@ const capture = new ScreenCapture(window.lily.pushFrame, mediaError);
 function hitRegions() {
   const elements = [character];
   if (!bubble.hidden) elements.push(bubble);
-  if (controls.hasAttribute('data-visible') || controls.querySelector(':focus-visible')) elements.push(controls);
+  if (controls.hasAttribute('data-visible') || controls.querySelector(':focus-visible')) {
+    elements.push(controls);
+    if (!morePanel.hidden) elements.push(morePanel);
+  }
   window.lily.hitRegions(elements.map(element => {
     const { x, y, width, height } = element.getBoundingClientRect();
     return { x, y: y - 4, width, height: height + 6 };
   }));
 }
 
+function showMore(visible) {
+  morePanel.hidden = !visible;
+  moreButton.setAttribute('aria-expanded', String(visible));
+  hitRegions();
+}
+
 function showControls(visible) {
   if (visible && state?.hidden) return;
   clearTimeout(hideTimer);
   controls.toggleAttribute('data-visible', visible);
-  hitRegions();
+  if (visible) hitRegions();
+  else showMore(false);
 }
 
 function queueHide(delay) {
@@ -59,7 +74,14 @@ controls.addEventListener('pointerup', event => {
   if (event.pointerType === 'touch') queueHide(3000);
 });
 document.addEventListener('pointerdown', event => {
+  if (!morePanel.hidden && !controls.contains(event.target)) showMore(false);
   if (event.pointerType === 'touch' && ![character, controls, bubble].some(element => element.contains(event.target))) showControls(false);
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !morePanel.hidden) {
+    showMore(false);
+    moreButton.focus();
+  }
 });
 document.addEventListener('focusin', hitRegions);
 document.addEventListener('focusout', () => requestAnimationFrame(hitRegions));
@@ -119,13 +141,15 @@ function render(next) {
   renderStatus();
   const thinking = !next.hidden && next.phase === 'thinking';
   const speaking = !next.hidden && next.phase === 'speaking';
-  bubble.hidden = !thinking && !speaking;
-  bubble.dataset.phase = next.phase;
+  const deciding = !next.hidden && next.phase === 'idle' && Number.isSafeInteger(next.outfitPreview);
+  bubble.hidden = !thinking && !speaking && !deciding;
+  bubble.dataset.phase = deciding ? 'outfit' : next.phase;
   if (thinking) bubble.setAttribute('aria-label', '思考中');
   else bubble.removeAttribute('aria-label');
-  if (!bubble.hidden) icon(badge, thinking ? 'ellipsis' : 'volume-2');
-  content.hidden = !speaking;
-  text.textContent = speaking ? next.text : '';
+  if (!bubble.hidden) icon(badge, thinking ? 'ellipsis' : deciding ? 'shirt' : 'volume-2');
+  content.hidden = !speaking && !deciding;
+  text.textContent = deciding ? outfitSaveQuestion : speaking ? next.text : '';
+  outfitChoices.hidden = !deciding;
 
   sources.replaceChildren();
   for (const item of speaking ? next.sources : []) {
@@ -213,13 +237,22 @@ function connect(button, call) {
 
 connect(micButton, window.lily.toggleMic);
 connect(observeButton, window.lily.toggleObservation);
+connect(randomButton, () => {
+  showMore(false);
+  return window.lily.randomOutfit();
+});
+moreButton.addEventListener('click', () => showMore(morePanel.hidden));
 connect(settingsButton, () => {
   showControls(false);
   return window.lily.settings();
 });
 connect(hideButton, window.lily.hidePet);
-icon(settingsButton, 'settings');
-icon(hideButton, 'minus');
+connect(find('save-outfit'), () => window.lily.resolveOutfit(state.outfitPreview, true));
+connect(find('discard-outfit'), () => window.lily.resolveOutfit(state.outfitPreview, false));
+icon(randomButton, 'shirt');
+icon(moreButton, 'ellipsis');
+icon(settingsButton.firstElementChild, 'settings');
+icon(hideButton.firstElementChild, 'minus');
 const observer = new ResizeObserver(hitRegions);
 observer.observe(pet);
 observer.observe(bubble);

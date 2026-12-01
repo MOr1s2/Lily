@@ -10,7 +10,7 @@ const colors = [
 const prefix = /^(?:(?:嘿|嗨|你好)[，、,\s]*)?(?:Lily|莉莉|莉丽)?[，、,\s]*(?:(?:我想让你|我想看你|能不能|可不可以|请你|麻烦你|给自己|给你|给莉莉|帮我|帮你|你可以|你能|你的|请|麻烦|你)[，、,\s]*)*/i;
 const hair = /^(?:把?(?:你的)?(?:头发|发色).{0,14}(?:染|换|改|调|变)|(?:染|换|改|调整)(?:一下|一下你的|个)?(?:头发|发色)|染成|染发)/;
 const clothing = '衣服|服装|穿搭|上衣|下装|裙[子装]?|裤[子装]?|外套|夹克|衬衫|针织衫|毛衣|卫衣|皮衣|西装|礼服|套装|制服|风衣|和服|鞋[子]?|靴[子]?';
-const outfit = new RegExp(`^(?:把?(?:你的)?(?:${clothing}).{0,12}(?:换|改)|(?:换|穿).{0,44}(?:一身|一套|${clothing}))`);
+const outfit = new RegExp(`^(?:再?换装(?:一下|试试)?吧?$|把?(?:你的)?(?:${clothing}).{0,12}(?:换|改)|再?(?:换|穿).{0,44}(?:一身|一套|${clothing}))`);
 const garment = new RegExp(`(?:${clothing})`);
 const noClothes = /^(?:(?:(?:不穿|不要穿|不用穿)(?:任何)?(?:衣服|服装)|脱掉(?:衣服|服装)|把(?:你的)?(?:衣服|服装)(?:脱掉|去掉))(?:吧|就行|也可以)?|不穿(?:吧|就行|也可以))$/;
 const currentTask = /^(?:它|这个|那个|(?:当前|这次|正在运行的)?任务|进度|结果)$/;
@@ -21,8 +21,17 @@ export function knownHairColor(text) {
   return colors.find(([name]) => text.includes(name))?.[1] ?? null;
 }
 
-export function voiceCommand(text) {
+export function voiceCommand(text, { pendingOutfit = false } = {}) {
   const request = text.trim().replace(prefix, '');
+  if (pendingOutfit) {
+    const answer = request.replace(/[。！!？?，、,\s]/g, '');
+    if (/^(?:是的?|好的?|可以|需要|要|留着吧?|保留(?:这套)?吧?|(?:是的?|好的?|可以|要|需要|确认)?(?:把这套)?保存(?:这套(?:穿搭|衣服)?|一下)?(?:吧|了)?)$/.test(answer)) {
+      return { kind: 'save-outfit' };
+    }
+    if (/^(?:不|不需要|不用了?|不要了?|算了|先?(?:不|不要|不用|不需要|别)保存(?:这套(?:穿搭|衣服)?)?(?:了|吧)?)$/.test(answer)) {
+      return { kind: 'discard-outfit' };
+    }
+  }
   if (noClothes.test(request.replace(/[。！!]+$/, ''))) {
     return { kind: 'edit', outfit: '不穿衣服' };
   }

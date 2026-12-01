@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { editOutfit } from '../src/main/appearance.mjs';
+import { Appearance, editOutfit } from '../src/main/appearance.mjs';
 import { DeepSeek } from '../src/main/deepseek.mjs';
 import { Proactive, readObservation } from '../src/main/proactive.mjs';
 import { editHyOutfit, outfitBackdrop } from '../src/main/tokenhub.mjs';
 import { knownHairColor, voiceCommand } from '../src/main/voice-command.mjs';
+import { readWardrobe } from '../src/shared/wardrobe.mjs';
 
 const exportTask = (status, details) => ({ key: '编辑器导出', title: '视频导出', status, evidence: '导出状态', ...details });
 
@@ -133,6 +138,85 @@ test('DeepSeek emits validated outfit changes, preserving the pieces the user di
   }
   output = { unsupported: true };
   await assert.rejects(api.designOutfit(request, current), /暂未支持/);
+});
+
+test('a spoken change generates an outfit and only a pending preview accepts confirmation', () => {
+  const pending = { pendingOutfit: true };
+  assert.deepEqual(voiceCommand('Lily，换装。'), { kind: 'edit', hair: undefined, outfit: '换装' });
+  assert.equal(voiceCommand('再换一套吧').outfit, '再换一套吧');
+  for (const text of ['保存这套吧', '好的，保存', '是的']) {
+    assert.deepEqual(voiceCommand(text, pending), { kind: 'save-outfit' });
+    assert.equal(voiceCommand(text), null);
+  }
+  for (const text of ['不保存这套衣服了', '先不保存', '不用了']) {
+    assert.deepEqual(voiceCommand(text, pending), { kind: 'discard-outfit' });
+    assert.equal(voiceCommand(text), null);
+  }
+  assert.equal(voiceCommand('保存网页', pending), null);
+  assert.equal(voiceCommand('要保存吗？', pending), null);
+  assert.deepEqual(voiceCommand('换回刚才那套', pending), { kind: 'undo' });
+});
+
+const avatarAssets = fileURLToPath(new URL('../src/renderer/assets/', import.meta.url));
+const wardrobeImages = { createFromBuffer: () => ({ getSize: () => ({ width: 312, height: 944 }) }) };
+
+test('outfit previews stay in memory, and only confirmed outfits join the random pool', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'lily-outfits-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, 'appearance.json');
+  const original = readWardrobe({ top: { kind: 'shirt', color: '#808080' } });
+  const first = readWardrobe({ top: { kind: 'jacket', color: '#365651' } });
+  const second = readWardrobe({ top: { kind: 'shirt', color: '#b1808d' } });
+  const legacy = { current: { hair: null, outfit: original }, previous: null };
+  await writeFile(file, JSON.stringify(legacy));
+  const state = new Appearance(wardrobeImages, file);
+  await state.load(avatarAssets);
+
+  assert(await state.tryOn(1, { wardrobe: first }));
+  assert.deepEqual(state.wardrobe, first);
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), legacy);
+  assert.equal(await state.tryOn(2, { wardrobe: first }), false);
+  assert(await state.tryOn(2, { wardrobe: second }));
+  assert.equal(await state.resolvePreview(1, true), false);
+  assert(await state.resolvePreview(2, false));
+  assert.deepEqual(state.wardrobe, original);
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), legacy);
+
+  assert(await state.tryOn(3, { wardrobe: first }));
+  assert.deepEqual(await Promise.all([state.resolvePreview(3, true), state.resolvePreview(3, false)]), [true, false]);
+  assert(await state.tryOn(4, { wardrobe: second }));
+  const restored = new Appearance(wardrobeImages, file);
+  await restored.load(avatarAssets);
+  assert.equal(restored.previewId, null);
+  assert.deepEqual(restored.wardrobe, first);
+  assert(await restored.apply({ kind: 'undo' }));
+  assert.deepEqual(restored.wardrobe, original);
+  t.mock.method(Math, 'random', () => .999);
+  await restored.randomOutfit();
+  assert.deepEqual(restored.wardrobe, first);
+  await restored.randomOutfit();
+  assert.notDeepEqual(restored.wardrobe, first);
+  const saved = JSON.parse(await readFile(file, 'utf8'));
+  assert.deepEqual(saved.savedOutfits, [first]);
+});
+
+test('an unsuccessful save leaves the outfit available to retry', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'lily-save-outfit-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const subdirectory = join(directory, 'profile');
+  const file = join(subdirectory, 'appearance.json');
+  const state = new Appearance(wardrobeImages, file);
+  await state.load(avatarAssets);
+  const outfit = readWardrobe({ shoes: { kind: 'sneakers' } });
+  assert(await state.tryOn(1, { wardrobe: outfit }));
+  await writeFile(subdirectory, 'unavailable');
+  await assert.rejects(state.resolvePreview(1, true));
+  assert.equal(state.previewId, 1);
+  assert.deepEqual(state.wardrobe, outfit);
+  await rm(subdirectory);
+  await mkdir(subdirectory);
+  assert(await state.resolvePreview(1, true));
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).savedOutfits, [outfit]);
 });
 
 test('outfit editing sends only the art, mask and clothing instructions to the image provider', async () => {

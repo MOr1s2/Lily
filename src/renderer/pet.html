@@ -15,6 +15,10 @@
       <div id="bubble-content" class="bubble-content">
         <p id="message"></p>
         <div id="sources" hidden></div>
+        <div id="outfit-actions" class="outfit-actions" role="group" aria-label="保存穿搭" hidden>
+          <button type="button" id="save-outfit">保存</button>
+          <button type="button" id="discard-outfit">不保存</button>
+        </div>
       </div>
     </div>
     <div id="character" role="img" aria-label="Lily，灰紫色短发、深蓝围巾和月牙胸针">
@@ -27,8 +31,12 @@
       </div>
       <button type="button" id="mic" aria-label="麦克风" aria-pressed="false" title="开启麦克风"></button>
       <button type="button" id="observe" aria-label="屏幕观察" aria-pressed="false" title="开启屏幕观察"></button>
-      <button type="button" id="settings" aria-label="设置" title="设置"></button>
-      <button type="button" id="hide" aria-label="隐藏 Lily" title="隐藏 Lily"></button>
+      <button type="button" id="random-outfit" aria-label="随机换装" title="随机换装"></button>
+      <button type="button" id="more" aria-label="更多" title="更多" aria-expanded="false" aria-controls="more-panel"></button>
+      <div id="more-panel" class="more-panel" role="group" aria-label="更多操作" hidden>
+        <button type="button" id="settings"><span aria-hidden="true"></span>设置</button>
+        <button type="button" id="hide"><span aria-hidden="true"></span>隐藏 Lily</button>
+      </div>
     </div>
   </main>
 </body>

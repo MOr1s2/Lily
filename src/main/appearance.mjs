@@ -11,6 +11,14 @@ const portraitWidth = Math.round(width * editHeight / height);
 const portraitX = (editWidth - portraitWidth) / 2;
 const colorPattern = /^#[0-9a-f]{6}$/i;
 const empty = { hair: null, outfit: null };
+const builtInOutfits = [
+  { top: { kind: 'jacket' }, bottom: { kind: 'wide_leg_pants' }, shoes: { kind: 'sneakers' } },
+  { top: { kind: 'shirt' }, bottom: { kind: 'pleated_skirt' }, shoes: { kind: 'loafers' } },
+  { top: { kind: 'dress' }, bottom: { kind: 'a_line_skirt' }, shoes: { kind: 'boots' } },
+].map(outfit => readWardrobe(outfit));
+const outfitKey = outfit => typeof outfit === 'string' ? outfit : JSON.stringify(outfit);
+const drawnOutfit = wardrobe => wardrobe && Object.values(wardrobe).some(Boolean) ? wardrobe : null;
+const sameAppearance = (a, b) => a.hair === b.hair && outfitKey(a.outfit) === outfitKey(b.outfit);
 
 export class AppearanceError extends Error {}
 
@@ -67,6 +75,8 @@ export class Appearance {
   #outfitMask;
   #current = empty;
   #previous = null;
+  #preview = null;
+  #savedOutfits = [];
   #png = null;
   #queue = Promise.resolve();
 
@@ -76,7 +86,12 @@ export class Appearance {
   }
 
   get png() { return this.#png; }
-  get wardrobe() { return typeof this.#current.outfit === 'object' ? this.#current.outfit : null; }
+  get previewId() { return this.#preview?.id ?? null; }
+  get #displayed() { return this.#preview?.appearance ?? this.#current; }
+  get wardrobe() {
+    const { outfit } = this.#displayed;
+    return typeof outfit === 'object' ? outfit : null;
+  }
 
   async load(assets) {
     const [base, hairMask, outfitMask] = await Promise.all(['moon.png', 'hair-mask.png', 'outfit-mask.png']
@@ -91,6 +106,14 @@ export class Appearance {
       this.#png = this.#render(current)?.toPNG() ?? null;
       this.#current = current;
       this.#previous = previous;
+      for (const value of Array.isArray(saved.savedOutfits) ? saved.savedOutfits : []) {
+        try {
+          const outfit = this.#readOutfit(value);
+          if (outfit) this.#savedOutfits.push(outfit);
+        } catch (error) {
+          if (!(error instanceof AppearanceError)) throw error;
+        }
+      }
     }
   }
 
@@ -103,12 +126,15 @@ export class Appearance {
 
   #readSnapshot(saved) {
     const hair = typeof saved?.hair === 'string' && colorPattern.test(saved.hair) ? saved.hair : null;
-    let outfit = readWardrobe(saved?.outfit);
-    if (typeof saved?.outfit === 'string' && saved.outfit.length <= 2_000_000) {
-      outfit = saved.outfit;
-      if (outfit) this.#readImage(Buffer.from(outfit, 'base64'), width, height);
+    return { hair, outfit: this.#readOutfit(saved?.outfit) };
+  }
+
+  #readOutfit(value) {
+    if (typeof value === 'string' && value.length && value.length <= 2_000_000) {
+      this.#readImage(Buffer.from(value, 'base64'), width, height);
+      return value;
     }
-    return { hair, outfit };
+    return drawnOutfit(readWardrobe(value));
   }
 
   #bitmap(image, dimensions) {
@@ -143,7 +169,7 @@ export class Appearance {
   }
 
   editInput(backdrop) {
-    const current = this.#render(this.#current) ?? this.#base;
+    const current = this.#render(this.#displayed) ?? this.#base;
     const scaled = { width: portraitWidth, height: editHeight };
     const source = this.#bitmap(current, scaled);
     const image = Buffer.alloc(editWidth * editHeight * 4, backdrop ? Buffer.from([...backdrop, 255]) : 0);
@@ -192,33 +218,95 @@ export class Appearance {
     return this.#image(image).toPNG().toString('base64');
   }
 
-  apply({ kind, hair, result, backdrop, wardrobe }, signal) {
-    const commit = this.#queue.then(async () => {
-      signal?.throwIfAborted();
-      const drawnOutfit = wardrobe && Object.values(wardrobe).some(Boolean) ? wardrobe : null;
-      const next = kind === 'reset' ? empty : kind === 'undo' ? this.#previous : {
-        hair: hair ?? this.#current.hair,
-        outfit: result ? this.#merge(result, backdrop) : wardrobe ? drawnOutfit : this.#current.outfit,
-      };
-      if (!next) return false;
-      const sameOutfit = next.outfit === this.#current.outfit ||
-        (wardrobe && JSON.stringify(next.outfit) === JSON.stringify(this.#current.outfit));
-      if (next.hair === this.#current.hair && sameOutfit) return false;
-      const png = this.#render(next)?.toPNG() ?? null;
-      await writeLocalState(this.#file, { current: next, previous: this.#current }, signal);
-      this.#previous = this.#current;
-      this.#current = next;
-      this.#png = png;
-      return true;
-    });
+  #enqueue(change) {
+    const commit = this.#queue.then(change);
     this.#queue = commit.catch(() => {});
     return commit;
+  }
+
+  #edited(base, { hair, result, backdrop, wardrobe }) {
+    return {
+      hair: hair ?? base.hair,
+      outfit: result ? this.#merge(result, backdrop) : wardrobe ? drawnOutfit(wardrobe) : base.outfit,
+    };
+  }
+
+  #showPreview(preview) {
+    this.#png = this.#render(preview?.appearance ?? this.#current)?.toPNG() ?? null;
+    this.#preview = preview;
+  }
+
+  async #commit(current, { preview = null, savedOutfits = this.#savedOutfits, signal } = {}) {
+    const previous = this.#current;
+    const png = this.#render(preview?.appearance ?? current)?.toPNG() ?? null;
+    await writeLocalState(this.#file, { current, previous, savedOutfits }, signal);
+    this.#current = current;
+    this.#previous = previous;
+    this.#savedOutfits = savedOutfits;
+    this.#preview = preview;
+    this.#png = png;
+  }
+
+  tryOn(id, change, signal) {
+    return this.#enqueue(() => {
+      signal?.throwIfAborted();
+      const appearance = this.#edited(this.#displayed, change);
+      if (!appearance.outfit || outfitKey(appearance.outfit) === outfitKey(this.#displayed.outfit)) return false;
+      this.#showPreview({ id, appearance });
+      return true;
+    });
+  }
+
+  resolvePreview(id, keep) {
+    return this.#enqueue(async () => {
+      if (!this.#preview || this.#preview.id !== id) return false;
+      if (keep) {
+        const current = this.#preview.appearance;
+        const key = outfitKey(current.outfit);
+        const savedOutfits = this.#savedOutfits.some(outfit => outfitKey(outfit) === key)
+          ? this.#savedOutfits : [...this.#savedOutfits, current.outfit];
+        await this.#commit(current, { savedOutfits });
+      } else this.#showPreview(null);
+      return true;
+    });
+  }
+
+  randomOutfit() {
+    return this.#enqueue(async () => {
+      const options = new Map([null, ...builtInOutfits, ...this.#savedOutfits].map(outfit => [outfitKey(outfit), outfit]));
+      options.delete(outfitKey(this.#displayed.outfit));
+      const outfits = [...options.values()];
+      const outfit = outfits[Math.floor(Math.random() * outfits.length)];
+      const next = { ...this.#current, outfit };
+      if (sameAppearance(next, this.#current)) this.#showPreview(null);
+      else await this.#commit(next);
+    });
+  }
+
+  apply({ kind, hair, result, backdrop, wardrobe }, signal) {
+    return this.#enqueue(async () => {
+      signal?.throwIfAborted();
+      if (kind === 'undo' && this.#preview) {
+        this.#showPreview(null);
+        return true;
+      }
+      const next = kind === 'reset' ? empty : kind === 'undo' ? this.#previous
+        : this.#edited(this.#current, { hair, result, backdrop, wardrobe });
+      if (!next) return false;
+      const preview = this.#preview && kind === 'edit' && !result && !wardrobe
+        ? { id: this.#preview.id, appearance: this.#edited(this.#displayed, { hair }) } : null;
+      if (sameAppearance(next, this.#current)) {
+        if (!this.#preview || sameAppearance(preview?.appearance ?? next, this.#displayed)) return false;
+        this.#showPreview(preview);
+      } else await this.#commit(next, { preview, signal });
+      return true;
+    });
   }
 }
 
 export function outfitPrompt(request, backgroundRules) {
   const clothing = request === '不穿衣服' ? '允许按用户的明确要求不穿衣服。' : '';
-  return `编辑参考图中同一位成年动漫角色的穿搭，任何明确要求的服装风格均可。${clothing}用户只说换一套时，选择一套与当前衣服不一样的搭配。保持原画构图、光线画风、脸部、发型、手部、姿势、比例及角色位置。${backgroundRules}不要加入额外文字或其他人物。\n本次用户指令：${request}`;
+  return `编辑参考图中同一位成年动漫角色的穿搭，任何明确要求的服装风格均可。${clothing}用户只说「换装」或「换一套」时，直接生成与参考图不同的完整穿搭。保持原画构图、光线画风、脸部、发型、手部、姿势、比例及角色位置。${backgroundRules}不要加入额外文字或其他人物。\n本次用户指令：${request}`;
 }
 
 export async function editOutfit(key, input, request, fetcher, signal) {

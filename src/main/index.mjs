@@ -6,6 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ANALYSIS_INTERVAL_MS, CAPTURE_INTERVAL_MS, RETENTION_MS, SCREEN_HEIGHT, SCREEN_WIDTH } from '../shared/policy.mjs';
+import { outfitSaveQuestion } from '../shared/wardrobe.mjs';
 import { DEEPSEEK_SETTINGS, DeepSeek, DeepSeekError, safeLink, speechLines, userIssue } from './deepseek.mjs';
 import { credentialFile, normalizeKey } from './credentials.mjs';
 import { Observations } from './observations.mjs';
@@ -56,10 +57,11 @@ const screenPermission = { level: 'yellow', message: '请在系统设置中允�
 const state = {
   version: app.getVersion(), configured: false, hidden: false, micOn: false, micEpoch: 0, watchOn: false, watchEpoch: 0,
   sourceId: null, phase: 'idle', text: '', sources: [], issues: { key: missingKey },
-  proactive: true, imageProvider: localOutfitProvider, imageConfigured: { tokenhub: false, openai: false }, appearance: null,
+  proactive: true, imageProvider: localOutfitProvider, imageConfigured: { tokenhub: false, openai: false },
+  appearance: null, outfitPreview: null,
 };
 let pet, settings, tray, vault, client, apiKey, connectionCheck, turn, captureDisplay;
-let appearance, appearanceEdit, appearanceNotice, background;
+let appearance, background;
 let appearanceRevision = 0;
 let imageKeyChange = false;
 let preferencesFile;
@@ -355,8 +357,8 @@ function makeReply(api) {
   return { id: ++replyId, abort: new AbortController(), api, audio: new Map(), last: -1, sources: [] };
 }
 
-function cancelBackground(kind) {
-  if (!background || (kind && background.kind !== kind)) return;
+function cancelBackground() {
+  if (!background) return;
   background.abort.abort();
   background = null;
 }
@@ -364,61 +366,98 @@ function cancelBackground(kind) {
 function resetProactive() {
   proactiveEpoch++;
   proactive.reset();
-  cancelBackground('proactive');
+  cancelBackground();
   if (turn?.kind === 'proactive') finishReply(turn);
-}
-
-function cancelAppearance() {
-  appearanceEdit?.abort();
-  appearanceEdit = null;
-  appearanceNotice = null;
-  cancelBackground('appearance');
 }
 
 function refreshAppearance() {
   const png = Boolean(appearance.png);
   const wardrobe = appearance.wardrobe;
   state.appearance = png || wardrobe ? { revision: ++appearanceRevision, png, wardrobe } : null;
+  state.outfitPreview = appearance.previewId;
 }
 
-async function editAppearance(command, api) {
-  cancelAppearance();
-  const request = new AbortController();
-  appearanceEdit = request;
-  const { signal } = request;
+async function editAppearance(command, job) {
+  const { api, abort: { signal } } = job;
   const provider = state.imageProvider;
   const service = imageServices[provider];
   const imageKey = imageKeys.get(provider);
+  if (command.outfit && service && !imageKey) throw new AppearanceError(`换装需要在设置中保存 ${service.keyName} API Key。`);
+  const hair = command.hair ? knownHairColor(command.hair) ?? await api.hairColor(command.hair, signal) : null;
+  if (command.hair && !hair) throw new AppearanceError('没有识别出要更换的发色，请说出颜色名。');
+  signal.throwIfAborted();
+  if (command.outfit) {
+    const backdrop = provider === 'tokenhub' ? outfitBackdrop(command.outfit) : null;
+    const change = service
+      ? { hair, backdrop, result: await service.edit(imageKey, appearance.editInput(backdrop), command.outfit, net.fetch, signal) }
+      : { hair, wardrobe: await api.designOutfit(command.outfit, appearance.wardrobe, signal) };
+    if (!await appearance.tryOn(job.id, change, signal)) {
+      if (service) throw new AppearanceError('这次生成的穿搭和当前相同，请再换一次。');
+      change.wardrobe = await api.designOutfit(`${command.outfit}。请生成一套和当前搭配不同的服装。`, appearance.wardrobe, signal);
+      if (!await appearance.tryOn(job.id, change, signal)) {
+        throw new AppearanceError('这次生成的穿搭和当前相同，请再换一次。');
+      }
+    }
+    return outfitSaveQuestion;
+  }
+  const changed = await appearance.apply({ kind: command.kind, hair }, signal);
+  if (command.kind === 'reset') return '已经恢复默认形象。';
+  if (command.kind === 'undo') return changed ? '已经换回上一版。' : '还没有上一版形象。';
+  return '换好了。';
+}
+
+async function resolveOutfit(id, keep) {
+  if (state.hidden || !Number.isSafeInteger(id) || typeof keep !== 'boolean') return;
   try {
-    if (command.outfit && service && !imageKey) throw new AppearanceError(`换装需要在设置中保存 ${service.keyName} API Key。`);
-    const hair = command.hair ? knownHairColor(command.hair) ?? await api.hairColor(command.hair, signal) : null;
-    if (command.hair && !hair) throw new AppearanceError('没有识别出要更换的发色，请说出颜色名。');
-    signal.throwIfAborted();
-    const backdrop = provider === 'tokenhub' && command.outfit ? outfitBackdrop(command.outfit) : null;
-    let result, wardrobe;
-    if (command.outfit) {
-      if (service) result = await service.edit(imageKey, appearance.editInput(backdrop), command.outfit, net.fetch, signal);
-      else wardrobe = await api.designOutfit(command.outfit, appearance.wardrobe, signal);
-    }
-    const changed = await appearance.apply({ kind: command.kind, hair, result, backdrop, wardrobe }, signal);
-    if (changed) refreshAppearance();
-    if (appearanceEdit === request) {
-      setIssue('appearance', null);
-      const text = command.kind === 'reset' ? '已经恢复默认形象。'
-        : command.kind === 'undo' ? (changed ? '已经换回上一版。' : '还没有上一版形象。') : '换好了。';
-      appearanceNotice = { text, until: Date.now() + 60_000 };
-    }
+    if (!await appearance.resolvePreview(id, keep)) return;
+    refreshAppearance();
+    setIssue('appearance', null);
+  } catch {
+    setIssue('appearance', { level: 'yellow', message: '暂时无法保存穿搭，请再试一次。' });
+  }
+  publish();
+}
+
+async function randomOutfit() {
+  if (state.hidden) return;
+  if (turn?.kind === 'appearance') finishReply(turn);
+  try {
+    await appearance.randomOutfit();
+    refreshAppearance();
+    setIssue('appearance', null);
+  } catch {
+    setIssue('appearance', { level: 'yellow', message: '暂时无法切换穿搭，请再试一次。' });
+  }
+  publish();
+}
+
+async function appearanceReply(command, job, preview) {
+  if (command.kind === 'save-outfit' || command.kind === 'discard-outfit') {
+    await resolveOutfit(preview, command.kind === 'save-outfit');
+    finishReply(job);
+    return null;
+  }
+  job.kind = 'appearance';
+  state.phase = 'thinking';
+  publish();
+  try {
+    const text = await editAppearance(command, job);
+    if (turn !== job) return null;
+    refreshAppearance();
+    setIssue('appearance', null);
+    job.sentences = [text];
     publish();
+    return { id: job.id, count: 1 };
   } catch (error) {
-    if (appearanceEdit === request && !signal.aborted) {
+    if (turn === job) {
       const issue = error instanceof DeepSeekError ? userIssue(error) : {
         level: 'red', message: error instanceof AppearanceError ? error.message
           : error?.name === 'TimeoutError' ? '换装请求超时，请稍后再试。' : '暂时无法修改形象，请再试一次。',
       };
-      if (setIssue('appearance', issue)) publish();
+      setIssue('appearance', issue);
+      finishReply(job);
     }
-  } finally {
-    if (appearanceEdit === request) appearanceEdit = null;
+    return null;
   }
 }
 
@@ -453,7 +492,7 @@ async function updateImageSettings(provider, value) {
       state.imageProvider = provider;
     }
     if (provider === state.imageProvider) {
-      cancelAppearance();
+      if (turn?.kind === 'appearance') finishReply(turn);
       setIssue('appearance', null);
     }
   } finally {
@@ -464,25 +503,20 @@ async function updateImageSettings(provider, value) {
 }
 
 function canSpeak(job, now) {
-  if (!client || turn || state.hidden || fullscreen || !pet?.isVisible() || now < voiceUntil) return false;
+  if (!client || turn || state.outfitPreview !== null || state.hidden || fullscreen || !pet?.isVisible() || now < voiceUntil) return false;
   const idleState = powerMonitor.getSystemIdleState(60);
   if (idleState === 'locked') return false;
-  if (job.kind === 'appearance') {
-    return job.notice === appearanceNotice && job.notice.until > now && now - lastVoiceAt >= 1000;
-  }
   if (!state.proactive || !state.watchOn || settings?.isVisible() || now - lastVoiceAt < 5000 || proactive.pending(now) !== job.notice) return false;
   const idle = powerMonitor.getSystemIdleTime();
   return idle >= 5 && idle < 60 && idleState !== 'idle';
 }
 
 function clearNotice(job) {
-  if (job.kind === 'proactive' && proactive.pending() === job.notice) proactive.discard();
-  if (job.kind === 'appearance' && appearanceNotice === job.notice) appearanceNotice = null;
+  if (proactive.pending() === job.notice) proactive.discard();
 }
 
 async function pollBackground() {
   const now = Date.now();
-  if (appearanceNotice?.until <= now) appearanceNotice = null;
   if (background) {
     if (!canSpeak(background, now)) cancelBackground();
     else if (background.readyBy && background.readyBy <= now) {
@@ -491,10 +525,9 @@ async function pollBackground() {
     }
     return;
   }
-  const kind = appearanceNotice ? 'appearance' : 'proactive';
-  const notice = appearanceNotice ?? proactive.pending(now);
-  if (!notice || !canSpeak({ kind, notice }, now)) return;
-  const job = { ...makeReply(client), kind, notice, sentences: [notice.text] };
+  const notice = proactive.pending(now);
+  if (!notice || !canSpeak({ notice }, now)) return;
+  const job = { ...makeReply(client), kind: 'proactive', notice, sentences: [notice.text] };
   background = job;
   try {
     const audio = await job.api.speak(notice.text, job.abort.signal);
@@ -539,6 +572,7 @@ async function submitVoice(epoch, value) {
   lastVoiceAt = Date.now();
   cancelBackground();
   const job = makeReply(client);
+  const preview = appearance.previewId;
   turn = job;
   state.phase = 'waiting';
   publish();
@@ -550,7 +584,7 @@ async function submitVoice(epoch, value) {
       finishReply(job, { level: 'green', message: '没有听清，请再说一次。' });
       return null;
     }
-    const command = voiceCommand(question);
+    const command = voiceCommand(question, { pendingOutfit: preview !== null });
     if (command?.kind === 'watch') {
       let acknowledgement = '打开屏幕观察后，我就能帮你留意。';
       if (state.watchOn && !state.proactive) acknowledgement = '请先在 Lily 的托盘菜单里打开主动开口。';
@@ -564,11 +598,7 @@ async function submitVoice(epoch, value) {
       publish();
       return { id: job.id, count: job.sentences.length };
     }
-    if (command) {
-      void editAppearance(command, job.api);
-      finishReply(job);
-      return null;
-    }
+    if (command) return await appearanceReply(command, job, preview);
     const usedScreen = state.watchEpoch;
     const context = await screenContext(question, usedScreen, job.abort.signal);
     if (turn !== job) return null;
@@ -620,8 +650,7 @@ function replyPlaying(id, index) {
     if (!job.audio.has(0) || !canSpeak(job, now)) return false;
     background = null;
     turn = job;
-    if (job.kind === 'proactive') proactive.spoken(now);
-    else appearanceNotice = null;
+    proactive.spoken(now);
   }
   if (turn?.id !== id || index !== turn.last + 1 || !turn.sentences?.[index]) return false;
   // Restoring visibility alone must not unmute a cancelled reply.
@@ -710,7 +739,6 @@ function hidePet() {
   pet.webContents.setAudioMuted(true);
   pet.hide();
   settings?.hide();
-  cancelAppearance();
   finishReply(turn);
   stopMic();
   stopObservation();
@@ -771,7 +799,6 @@ function createPet() {
     }, 250);
   });
   pet.webContents.on('render-process-gone', () => {
-    cancelAppearance();
     stopMic();
     stopObservation();
     finishReply(turn);
@@ -836,6 +863,8 @@ function wireIPC() {
   handle('mic', toggleMic);
   handle('observe', toggleObservation);
   handle('hide-pet', hidePet);
+  handle('random-outfit', randomOutfit);
+  handle('resolve-outfit', resolveOutfit);
   handle('media-error', mediaError);
   handle('frame', receiveFrame);
   handle('speech-start', voiceStarted);
@@ -879,7 +908,6 @@ function wireIPC() {
       if (key) await vault.save(key);
       else await vault.remove();
       updateConnectionIssue(null);
-      cancelAppearance();
       stopMic();
       stopObservation();
       finishReply(turn);
@@ -965,7 +993,7 @@ function wireIPC() {
   });
   ipcMain.on('lily:regions', (event, value) => {
     if (!isSender(event, pet) || !Array.isArray(value)) return;
-    regions = value.slice(0, 3).filter(rect => rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite));
+    regions = value.slice(0, 4).filter(rect => rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite));
     updateHitTest();
   });
   ipcMain.on('lily:drag', (event, start) => {
@@ -1073,7 +1101,6 @@ else {
     stopFullscreen?.();
     updateConnectionIssue(null);
     updateDownload?.abort();
-    cancelAppearance();
     cancelBackground();
     for (const request of analyses) request.abort();
     turn?.abort.abort();

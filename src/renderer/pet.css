@@ -7,7 +7,7 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
   --figure-bottom: 49px;
   --figure-height: calc(min(380px, 100vh - 62px) * 3 / 4);
   --figure-width: calc(var(--figure-height) * 312 / 944);
-  --controls-width: 173px;
+  --controls-width: 170px;
   user-select: none;
 }
 
@@ -62,7 +62,21 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
 #message { overflow-wrap: anywhere; }
 #bubble-icon { color: var(--moss); }
 .bubble[data-phase="speaking"] #bubble-icon { margin-top: 3px; }
+.bubble[data-phase="outfit"] #bubble-icon { margin-top: 3px; }
 .bubble[data-phase="thinking"] .lucide { width: 20px; height: 20px; }
+
+.outfit-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.outfit-actions button {
+  min-height: 29px;
+  padding: 2px 10px;
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  background: var(--paper);
+  font-size: 12px;
+}
+.outfit-actions button:hover { background: var(--wash); }
+.outfit-actions #save-outfit { border-color: var(--moss); background: var(--moss); color: var(--on-moss); }
+.outfit-actions #save-outfit:hover { opacity: .87; }
 
 #sources { display: grid; gap: 2px; margin-top: 5px; }
 #sources button {
@@ -93,24 +107,58 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
   pointer-events: none;
   transition: opacity .14s ease, translate .14s ease;
   display: flex;
-  gap: 3px;
+  gap: 2px;
   padding: 4px;
   border: 1px solid var(--edge);
   border-radius: 11px;
   background: var(--paper);
   box-shadow: 0 2px 8px var(--shadow);
   color: var(--muted);
+  z-index: 2;
 }
 
 .controls:is([data-visible], :has(:focus-visible)) { opacity: 1; pointer-events: auto; translate: 0 0; }
-.controls button { display: grid; place-items: center; width: 31px; height: 31px; border: 0; border-radius: 7px; padding: 0; background: transparent; }
-.controls button:is(:hover, [aria-pressed="true"]) { background: var(--wash); color: var(--moss); }
+.controls button { border: 0; border-radius: 7px; background: transparent; }
+.controls > button { display: grid; place-items: center; flex: 0 0 32px; height: 32px; padding: 0; }
+.controls button:is(:hover, [aria-pressed="true"], [aria-expanded="true"]) { background: var(--wash); color: var(--moss); }
+#more { position: relative; margin-left: 3px; }
+#more::before {
+  content: "";
+  position: absolute;
+  left: -3px;
+  top: 8px;
+  bottom: 8px;
+  border-left: 1px solid var(--edge);
+}
+
+.more-panel {
+  position: absolute;
+  top: 0;
+  right: calc(100% + 7px);
+  display: grid;
+  gap: 2px;
+  min-width: 122px;
+  padding: 4px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 4px 14px var(--shadow);
+}
+.more-panel button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 8px;
+  color: var(--ink);
+  text-align: left;
+  white-space: nowrap;
+}
 
 .status-light {
   display: grid;
   place-items: center;
-  flex: 0 0 25px;
-  margin-right: 2px;
+  flex: 0 0 20px;
   border-radius: 6px;
   color: light-dark(#28734a, #8bd4a7);
 }
@@ -140,10 +188,15 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: transparen
   pointer-events: none;
 }
 .status-light:is(:hover, :focus-visible) .status-details { visibility: visible; }
+.controls:has(#more[aria-expanded="true"]) .status-details { visibility: hidden; }
 .status-details li + li { margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--edge); }
 
 @media (max-width: 400px) {
   .status-details { right: 0; top: calc(100% + 8px); max-width: min(276px, calc(100vw - 35px)); }
+}
+
+@media (max-width: 326px) {
+  .more-panel { top: calc(100% + 6px); right: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) { .controls { transition: none; } }
