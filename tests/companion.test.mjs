@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { Appearance, editOutfit } from '../src/main/appearance.mjs';
+import { Appearance } from '../src/main/appearance.mjs';
 import { DeepSeek } from '../src/main/deepseek.mjs';
 import { Proactive, readObservation } from '../src/main/proactive.mjs';
-import { editHyOutfit, outfitBackdrop } from '../src/main/tokenhub.mjs';
 import { knownHairColor, voiceCommand } from '../src/main/voice-command.mjs';
 import { readWardrobe } from '../src/shared/wardrobe.mjs';
 
@@ -170,18 +169,25 @@ test('built-in painted outfits render from their own asset and survive a restart
   await state.load(avatarAssets);
   let roll = 0;
   t.mock.method(Math, 'random', () => roll);
-  const names = ['qipao', 'secretary', 'bunny', 'strapless', 'black-lace', 'ivory-drape'];
-  for (const [index, name] of names.entries()) {
-    roll = (3.5 + index) / 9;
+  const outfitAssets = join(avatarAssets, 'outfits');
+  const files = (await readdir(outfitAssets)).filter(name => name.endsWith('.png'));
+  const remaining = new Set(files);
+  for (let index = 0; index < files.length; index++) {
+    roll = (3.5 + index) / (files.length + 3);
     await state.randomOutfit();
     const saved = JSON.parse(await readFile(file, 'utf8'));
-    assert.equal(saved.current.outfit, `preset:${name}`);
-    assert.deepEqual(state.png, await readFile(join(avatarAssets, 'outfits', `${name}.png`)));
+    assert.match(saved.current.outfit, /^preset:/);
+    const name = saved.current.outfit.slice('preset:'.length) + '.png';
+    assert(remaining.delete(name), name);
+    const png = await readFile(join(outfitAssets, name));
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [312, 944], name);
+    assert.deepEqual(state.png, png);
     const restored = new Appearance(wardrobeImages, file);
     await restored.load(avatarAssets);
     assert.deepEqual(restored.png, state.png);
     await state.apply({ kind: 'reset' });
   }
+  assert.equal(remaining.size, 0);
 });
 
 test('outfit previews stay in memory, and only confirmed outfits join the random pool', async t => {
@@ -243,85 +249,23 @@ test('an unsuccessful save leaves the outfit available to retry', async t => {
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).savedOutfits, [outfit]);
 });
 
-test('outfit editing sends only the art, mask and clothing instructions to the image provider', async () => {
-  const input = { image: Buffer.from('image'), mask: Buffer.from('mask') };
-  const png = Buffer.from('result');
-  const result = await editOutfit('image-key', input, '不穿衣服', async (url, options) => {
-    assert.equal(url, 'https://api.openai.com/v1/images/edits');
-    assert.equal(options.headers.Authorization, 'Bearer image-key');
-    assert.equal(options.redirect, 'error');
-    const { body } = options;
-    assert.equal(await body.get('image').text(), 'image');
-    assert.equal(await body.get('mask').text(), 'mask');
-    assert.equal(body.get('size'), '1024x1536');
-    assert.match(body.get('prompt'), /任何明确要求的服装风格/);
-    assert.match(body.get('prompt'), /本次用户指令：不穿衣服$/);
-    return Response.json({ data: [{ b64_json: png.toString('base64') }] });
-  });
-  assert.deepEqual(result, png);
-});
+test('a previously saved PNG outfit can be loaded and restored after a local outfit change', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'lily-saved-png-outfit-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, 'appearance.json');
+  const png = await readFile(join(avatarAssets, 'outfits', 'qipao.png'));
+  const outfit = png.toString('base64');
+  await writeFile(file, JSON.stringify({ current: { hair: null, outfit }, savedOutfits: [outfit] }));
 
-const tokenHubImage = 'https://aigc-output-image-file-123.cos.ap-guangzhou.myqcloud.com/Lily.png?q-signature=abc';
-const generatedImage = url => ({ choices: [{ delta: { type: 'image', image: { url } }, finish_reason: null }] });
+  const state = new Appearance(wardrobeImages, file);
+  await state.load(avatarAssets);
+  assert.deepEqual(state.png, png);
 
-test('TokenHub edits the reference at the required size and downloads the final image without a key', async () => {
-  const input = { image: Buffer.from('reference') };
-  const output = Buffer.from('rendered');
-  let requests = 0;
-  const result = await editHyOutfit('tokenhub-test', input, '换上浅蓝色风衣', async (url, options) => {
-    requests++;
-    assert.equal(options.credentials, 'omit');
-    assert.equal(options.redirect, 'error');
-    if (requests === 2) {
-      assert.equal(url, tokenHubImage);
-      assert.equal(options.headers, undefined);
-      return new Response(output);
-    }
-    assert.equal(url, 'https://tokenhub.tencentmaas.com/v1/wand/hunyuan-image/v35-generation');
-    assert.equal(options.headers.Authorization, 'Bearer tokenhub-test');
-    const body = JSON.parse(options.body);
-    assert.equal(body.model, 'hy-image-v3.5-preview');
-    assert.equal(body.size, '1024x1536');
-    assert.equal(body.resize_max_pixels, 1024 * 1536);
-    assert.equal(body.messages.length, 1);
-    const { role, content } = body.messages[0];
-    assert.equal(role, 'user');
-    assert.match(content[0].text, /本次用户指令：换上浅蓝色风衣$/);
-    assert.doesNotMatch(content[0].text, /不穿衣服/);
-    assert.equal(content[1].image_url.url, 'data:image/png;base64,' + input.image.toString('base64'));
-    assert.equal(content.length, 2);
-    return Response.json({
-      ...generatedImage(tokenHubImage),
-      assembled_history: [{ role: 'tool', content: [{ type: 'image_url', image_url: { url: 'https://example.com/intermediate.png' } }] }],
-    });
-  });
-  assert.equal(requests, 2);
-  assert.deepEqual(result, output);
-  assert.notDeepEqual(outfitBackdrop('换一套绿色衣服'), outfitBackdrop('换一套蓝色衣服'));
-});
-
-test('TokenHub stops on moderation, invalid result addresses, or cancellation', async () => {
-  const input = { image: Buffer.from('reference') };
-  const request = async (response, message) => {
-    let requests = 0;
-    await assert.rejects(editHyOutfit('tokenhub-test', input, '换一套衣服', async () => {
-      requests++;
-      return response;
-    }), message);
-    assert.equal(requests, 1);
-  };
-  await request(new Response(null, { status: 401 }), /TokenHub API Key/);
-  await request(new Response(null, { status: 422 }), /内容审核/);
-  await request(Response.json({ error: { code: 'content_filter' } }), /内容审核/);
-  await request(Response.json(generatedImage('http://aigc-output-image-file-123.cos.ap-guangzhou.myqcloud.com/Lily.png')), /未返回可用/);
-  await request(Response.json(generatedImage('https://bucket.cos.ap-guangzhou.myqcloud.com.example.com/Lily.png')), /未返回可用/);
-
-  const cancel = new AbortController();
-  let requests = 0;
-  await assert.rejects(editHyOutfit('tokenhub-test', input, '换一套衣服', async () => {
-    requests++;
-    cancel.abort();
-    return Response.json(generatedImage(tokenHubImage));
-  }, cancel.signal), { name: 'AbortError' });
-  assert.equal(requests, 1);
+  const wardrobe = readWardrobe({ top: { kind: 'jacket' } });
+  assert(await state.tryOn(1, { wardrobe }));
+  assert.equal(state.png, null);
+  assert.deepEqual(state.wardrobe, wardrobe);
+  assert(await state.resolvePreview(1, true));
+  assert(await state.apply({ kind: 'undo' }));
+  assert.deepEqual(state.png, png);
 });

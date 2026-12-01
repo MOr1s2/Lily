@@ -26,8 +26,6 @@ contextBridge.exposeInMainWorld('lily', {
   settings: () => invoke('open-settings'),
   saveKey: key => invoke('save-key', key),
   forgetKey: () => invoke('forget-key'),
-  saveImageKey: (provider, key) => invoke('image-key', provider, key),
-  openImageKeyPage: provider => invoke('image-key-page', provider),
   testKey: key => invoke('test-key', key),
   openKeyPage: () => invoke('key-page'),
   checkUpdate: () => invoke('check-update'),

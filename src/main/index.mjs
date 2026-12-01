@@ -15,8 +15,7 @@ import { fetchGitHubUpdate } from './update-http.mjs';
 import { installMacUpdate, macUpdateTarget } from './mac-update.mjs';
 import { installWindowsUpdate, pruneWindowsVersions, windowsUpdateTarget } from './windows-update.mjs';
 import { watchWindowsFullscreen } from './windows-fullscreen.mjs';
-import { Appearance, AppearanceError, editOutfit } from './appearance.mjs';
-import { editHyOutfit, outfitBackdrop } from './tokenhub.mjs';
+import { Appearance, AppearanceError } from './appearance.mjs';
 import { readLocalState, writeLocalState } from './local-state.mjs';
 import { Proactive } from './proactive.mjs';
 import { knownHairColor, voiceCommand } from './voice-command.mjs';
@@ -27,26 +26,6 @@ const origin = 'lily://app';
 const petPage = `${origin}/renderer/pet.html`;
 const settingsPage = `${origin}/renderer/settings.html`;
 const credentialName = 'deepseek.key';
-const imageServices = {
-  tokenhub: {
-    file: 'tokenhub.key',
-    keyName: 'TokenHub',
-    keyPage: 'https://cloud.tencent.com/document/product/1823/130090',
-    edit: editHyOutfit,
-  },
-  openai: {
-    file: 'image.key',
-    keyName: 'OpenAI 图像编辑',
-    keyPage: 'https://platform.openai.com/api-keys',
-    edit: editOutfit,
-  },
-};
-const localOutfitProvider = 'deepseek';
-const validImageProvider = provider => provider === localOutfitProvider ||
-  (typeof provider === 'string' && Object.hasOwn(imageServices, provider));
-const imageVaults = new Map();
-const imageKeys = new Map();
-const unreadableImageKeys = new Set();
 const observations = new Observations();
 const proactive = new Proactive();
 const analyses = new Set();
@@ -57,13 +36,11 @@ const screenPermission = { level: 'yellow', message: '请在系统设置中允�
 const state = {
   version: app.getVersion(), configured: false, hidden: false, micOn: false, micEpoch: 0, watchOn: false, watchEpoch: 0,
   sourceId: null, phase: 'idle', text: '', sources: [], issues: { key: missingKey },
-  proactive: true, imageProvider: localOutfitProvider, imageConfigured: { tokenhub: false, openai: false },
-  appearance: null, outfitPreview: null,
+  proactive: true, appearance: null, outfitPreview: null,
 };
 let pet, settings, tray, vault, client, apiKey, connectionCheck, turn, captureDisplay;
 let appearance, background;
 let appearanceRevision = 0;
-let imageKeyChange = false;
 let preferencesFile;
 let localPreferences = {};
 let preferencesWrite = Promise.resolve();
@@ -379,20 +356,12 @@ function refreshAppearance() {
 
 async function editAppearance(command, job) {
   const { api, abort: { signal } } = job;
-  const provider = state.imageProvider;
-  const service = imageServices[provider];
-  const imageKey = imageKeys.get(provider);
-  if (command.outfit && service && !imageKey) throw new AppearanceError(`换装需要在设置中保存 ${service.keyName} API Key。`);
   const hair = command.hair ? knownHairColor(command.hair) ?? await api.hairColor(command.hair, signal) : null;
   if (command.hair && !hair) throw new AppearanceError('没有识别出要更换的发色，请说出颜色名。');
   signal.throwIfAborted();
   if (command.outfit) {
-    const backdrop = provider === 'tokenhub' ? outfitBackdrop(command.outfit) : null;
-    const change = service
-      ? { hair, backdrop, result: await service.edit(imageKey, appearance.editInput(backdrop), command.outfit, net.fetch, signal) }
-      : { hair, wardrobe: await api.designOutfit(command.outfit, appearance.wardrobe, signal) };
+    const change = { hair, wardrobe: await api.designOutfit(command.outfit, appearance.wardrobe, signal) };
     if (!await appearance.tryOn(job.id, change, signal)) {
-      if (service) throw new AppearanceError('这次生成的穿搭和当前相同，请再换一次。');
       change.wardrobe = await api.designOutfit(`${command.outfit}。请生成一套和当前搭配不同的服装。`, appearance.wardrobe, signal);
       if (!await appearance.tryOn(job.id, change, signal)) {
         throw new AppearanceError('这次生成的穿搭和当前相同，请再换一次。');
@@ -458,47 +427,6 @@ async function appearanceReply(command, job, preview) {
       finishReply(job);
     }
     return null;
-  }
-}
-
-function refreshImageKeyIssue() {
-  setIssue('imageKey', unreadableImageKeys.has(state.imageProvider) ? {
-    level: 'red', message: '无法读取图像编辑密钥，请在设置中重新保存。',
-  } : null);
-}
-
-async function updateImageSettings(provider, value) {
-  if (!validImageProvider(provider) || (provider === localOutfitProvider && value !== undefined)) {
-    throw new Error('请选择可用的换装服务。');
-  }
-  if (imageKeyChange) throw new Error('正在保存换装设置，请稍后再试。');
-  imageKeyChange = true;
-  try {
-    if (value !== undefined) {
-      const key = value === null ? null : normalizeKey(value, imageServices[provider].keyName);
-      const store = imageVaults.get(provider);
-      if (key) await store.save(key);
-      else await store.remove();
-      imageKeys.set(provider, key);
-      state.imageConfigured[provider] = Boolean(key);
-      unreadableImageKeys.delete(provider);
-    }
-    if (value !== null && provider !== state.imageProvider) {
-      try {
-        await savePreferences({ imageProvider: provider });
-      } catch {
-        throw new Error(value === undefined ? '暂时无法保存换装服务。' : '密钥已保存，暂时无法切换换装服务。');
-      }
-      state.imageProvider = provider;
-    }
-    if (provider === state.imageProvider) {
-      if (turn?.kind === 'appearance') finishReply(turn);
-      setIssue('appearance', null);
-    }
-  } finally {
-    imageKeyChange = false;
-    refreshImageKeyIssue();
-    publish();
   }
 }
 
@@ -925,10 +853,6 @@ function wireIPC() {
   };
   handle('save-key', updateKey, 'settings');
   handle('forget-key', () => updateKey(null), 'settings');
-  handle('image-key', updateImageSettings, 'settings');
-  handle('image-key-page', provider => {
-    if (typeof provider === 'string' && Object.hasOwn(imageServices, provider)) return shell.openExternal(imageServices[provider].keyPage);
-  }, 'settings');
   handle('key-page', () => shell.openExternal(DEEPSEEK_SETTINGS), 'settings');
   handle('check-update', async () => {
     if (checkingUpdate || updateDownload) return { kind: 'error' };
@@ -1023,16 +947,10 @@ async function start() {
   configureProtocol();
   const profile = app.getPath('userData');
   vault = credentialFile(join(profile, credentialName), safeStorage);
-  const providers = Object.keys(imageServices);
-  for (const provider of providers) {
-    const { file, keyName } = imageServices[provider];
-    imageVaults.set(provider, credentialFile(join(profile, file), safeStorage, keyName));
-  }
   preferencesFile = join(profile, 'preferences.json');
   appearance = new Appearance(nativeImage, join(profile, 'appearance.json'));
-  const [chat, preferences, portrait, ...images] = await Promise.allSettled([
+  const [chat, preferences, portrait] = await Promise.allSettled([
     vault.load(), readLocalState(preferencesFile), appearance.load(join(source, 'renderer', 'assets')),
-    ...providers.map(provider => imageVaults.get(provider).load()),
   ]);
   if (chat.status === 'rejected') {
     setIssue('key', { level: 'red', message: '无法读取系统密钥，请在设置中重新保存。' });
@@ -1041,18 +959,7 @@ async function start() {
     client = new DeepSeek(apiKey, net.fetch);
     setIssue('key', null);
   }
-  for (const [index, provider] of providers.entries()) {
-    const loaded = images[index];
-    if (loaded.status === 'fulfilled') {
-      imageKeys.set(provider, loaded.value);
-      state.imageConfigured[provider] = Boolean(loaded.value);
-    } else unreadableImageKeys.add(provider);
-  }
   if (preferences.value && typeof preferences.value === 'object' && !Array.isArray(preferences.value)) localPreferences = preferences.value;
-  if (validImageProvider(localPreferences.imageProvider)) state.imageProvider = localPreferences.imageProvider;
-  else if (state.imageConfigured.openai || unreadableImageKeys.has('openai')) state.imageProvider = 'openai';
-  else if (state.imageConfigured.tokenhub || unreadableImageKeys.has('tokenhub')) state.imageProvider = 'tokenhub';
-  refreshImageKeyIssue();
   state.proactive = localPreferences.proactive !== false;
   refreshAppearance();
   if (portrait.status === 'rejected') setIssue('appearance', { level: 'yellow', message: '无法读取上次保存的形象。' });

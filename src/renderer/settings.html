@@ -26,27 +26,6 @@
         </div>
         <p id="key-note" class="note">密钥由系统加密保存在本机。</p>
       </div>
-      <div class="field">
-        <label for="image-provider">换装服务</label>
-        <select id="image-provider" disabled>
-          <option value="deepseek">DeepSeek · 本地绘制</option>
-          <option value="tokenhub">腾讯云混元</option>
-          <option value="openai">OpenAI</option>
-        </select>
-        <p class="note" id="local-outfit-note">使用上方的 DeepSeek 密钥。开麦后可说「换成短夹克、阔腿裤和帆布鞋」。</p>
-        <div class="field" id="image-credentials" hidden>
-          <div class="field-heading">
-            <label for="image-key" id="image-key-label">TokenHub API Key</label>
-            <div class="field-actions">
-              <button class="text-button" id="get-image-key" type="button">获取图像密钥</button>
-              <button class="text-button" id="forget-image-key" type="button" hidden>移除图像密钥</button>
-            </div>
-          </div>
-          <div class="key-input">
-            <input id="image-key" type="password" maxlength="512" placeholder="选填 · 用于语音换装" spellcheck="false" autocapitalize="off">
-          </div>
-        </div>
-      </div>
       <div class="feedback" role="status" aria-live="polite">
         <span id="feedback-icon"></span>
         <span id="feedback">尚未配置</span>

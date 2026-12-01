@@ -3,16 +3,10 @@ import { icon } from './icons.mjs';
 const find = id => document.getElementById(id);
 const form = find('configuration');
 const input = find('api-key');
-const imageProvider = find('image-provider');
-const imageCredentials = find('image-credentials');
-const localOutfitNote = find('local-outfit-note');
-const imageInput = find('image-key');
-const imageKeyLabel = find('image-key-label');
 const reveal = find('reveal-key');
 const test = find('test-key');
 const save = find('save-key');
 const forget = find('forget-key');
-const forgetImage = find('forget-image-key');
 const feedback = find('feedback');
 const update = find('check-update');
 const download = find('download-update');
@@ -21,31 +15,18 @@ const updateFeedback = find('update-feedback');
 const updateMessage = find('update-message');
 const releasePage = find('release-page');
 let configured = false;
-let activeImageProvider = imageProvider.value;
-let imageConfigured = {};
 let busy = false;
 let installAvailable = false;
 
 function refreshControls() {
   const entered = Boolean(input.value.trim());
-  const provider = imageProvider.value;
-  const localOutfit = provider === 'deepseek';
-  const hasImageKey = imageConfigured[provider];
   input.placeholder = configured ? '已保存 · 填写可替换密钥' : '粘贴 DeepSeek API Key';
   input.readOnly = busy;
-  imageKeyLabel.textContent = provider === 'tokenhub' ? 'TokenHub API Key' : 'OpenAI 图像编辑 API Key';
-  imageProvider.disabled = busy;
-  imageCredentials.hidden = localOutfit;
-  localOutfitNote.hidden = !localOutfit;
-  imageInput.placeholder = hasImageKey ? '已保存 · 填写可替换密钥' : '选填 · 用于语音换装';
-  imageInput.disabled = localOutfit || busy;
   reveal.disabled = busy || !entered;
   test.disabled = busy || (!entered && !configured);
-  save.disabled = busy || (!entered && !imageInput.value.trim() && provider === activeImageProvider);
+  save.disabled = busy || !entered;
   forget.disabled = busy;
   forget.hidden = !configured;
-  forgetImage.disabled = busy;
-  forgetImage.hidden = !hasImageKey;
 }
 
 function setFeedback(message, tone = '') {
@@ -83,42 +64,24 @@ input.addEventListener('input', () => {
   setFeedback(configured ? '已保存密钥' : '尚未测试');
   refreshControls();
 });
-imageInput.addEventListener('input', refreshControls);
-imageProvider.addEventListener('change', () => {
-  imageInput.value = '';
-  refreshControls();
-});
 reveal.addEventListener('click', () => showKey(input.type === 'password'));
 find('get-key').addEventListener('click', () => void window.lily.openKeyPage().catch(() => {
   setFeedback('无法打开 DeepSeek 控制台。', 'error');
-}));
-find('get-image-key').addEventListener('click', () => void window.lily.openImageKeyPage(imageProvider.value).catch(() => {
-  setFeedback('无法打开图像密钥页面。', 'error');
 }));
 test.addEventListener('click', () => void run('正在测试连接…', 'DeepSeek 连接正常', () => window.lily.testKey(input.value.trim())));
 form.addEventListener('submit', event => {
   event.preventDefault();
   if (save.disabled) return;
   void run('正在保存设置…', '设置已保存', async () => {
-    if (input.value.trim()) {
-      await window.lily.saveKey(input.value);
-      input.value = '';
-      showKey(false);
-    }
-    if (imageInput.value.trim() || imageProvider.value !== activeImageProvider) {
-      await window.lily.saveImageKey(imageProvider.value, imageInput.value.trim() || undefined);
-      imageInput.value = '';
-    }
+    await window.lily.saveKey(input.value);
+    input.value = '';
+    showKey(false);
   });
 });
 forget.addEventListener('click', () => void run('正在移除密钥…', '密钥已移除', async () => {
   await window.lily.forgetKey();
   input.value = '';
   showKey(false);
-}));
-forgetImage.addEventListener('click', () => void run('正在移除密钥…', '图像密钥已移除', async () => {
-  await window.lily.saveImageKey(imageProvider.value, null);
-  imageInput.value = '';
 }));
 
 function setUpdateFeedback(message, tone = '', showReleasePage = false) {
@@ -190,11 +153,6 @@ function render(state) {
   if (configured !== state.configured) {
     configured = state.configured;
     if (!busy) setFeedback(configured ? '已保存密钥' : '尚未配置');
-  }
-  imageConfigured = state.imageConfigured;
-  if (activeImageProvider !== state.imageProvider) {
-    activeImageProvider = state.imageProvider;
-    imageProvider.value = activeImageProvider;
   }
   refreshControls();
 }
