@@ -64,7 +64,7 @@ export function speechLines(text) {
   const clean = text.replace(/```[\s\S]*?```/g, '')
     .replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, '$1')
     .replace(/https?:\/\/[^\s。，；！？，、]+/g, '')
-    .replace(/(?:\*\*|__|`|^\s*(?:[-#>]+|\d+\.)\s*)/gm, '')
+    .replace(/(?:\*\*|__|`|^[^\S\r\n]*(?:[-#>]+|\d+\.)[^\S\r\n]+)/gm, '')
     .replace(/\n{2,}/g, '\n').trim();
   const lines = [...new Intl.Segmenter('zh', { granularity: 'sentence' }).segment(clean)]
     .map(item => item.segment.replace(/\s+/g, ' ').trim()).filter(Boolean);
@@ -162,10 +162,10 @@ export class DeepSeek {
     return /^#[a-f\d]{6}$/i.test(value) ? value.toLowerCase() : null;
   }
 
-  async designOutfit(request, current, signal) {
+  async designOutfit(request, current, signal, baseOutfit) {
     const message = await this.#complete([
       { role: 'system', content: wardrobePrompt },
-      { role: 'user', content: JSON.stringify({ request, current }) },
+      { role: 'user', content: JSON.stringify({ request, current, baseOutfit: baseOutfit ?? undefined }) },
     ], { jsonObject: true, limit: 600, timeout: 20_000, signal });
     let input;
     try {

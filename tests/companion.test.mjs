@@ -249,7 +249,7 @@ test('an unsuccessful save leaves the outfit available to retry', async t => {
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).savedOutfits, [outfit]);
 });
 
-test('a previously saved PNG outfit can be loaded and restored after a local outfit change', async t => {
+test('a previously saved PNG remains the base of a partial outfit change', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'lily-saved-png-outfit-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const file = join(directory, 'appearance.json');
@@ -263,9 +263,37 @@ test('a previously saved PNG outfit can be loaded and restored after a local out
 
   const wardrobe = readWardrobe({ top: { kind: 'jacket' } });
   assert(await state.tryOn(1, { wardrobe }));
-  assert.equal(state.png, null);
+  assert.deepEqual(state.png, png);
   assert.deepEqual(state.wardrobe, wardrobe);
   assert(await state.resolvePreview(1, true));
   assert(await state.apply({ kind: 'undo' }));
   assert.deepEqual(state.png, png);
+});
+
+test('partial edits of a preset keep its image through preview, save, reload and undo', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'lily-preset-layers-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, 'appearance.json');
+  const base = 'preset:night-patrol';
+  const png = await readFile(join(avatarAssets, 'outfits', 'night-patrol.png'));
+  await writeFile(file, JSON.stringify({ current: { hair: null, outfit: base } }));
+  const state = new Appearance(wardrobeImages, file);
+  await state.load(avatarAssets);
+  const shoes = readWardrobe({ shoes: { kind: 'sneakers' } });
+  assert(await state.tryOn(1, { wardrobe: shoes }));
+  assert.deepEqual(state.png, png);
+  assert.equal(state.baseOutfit, 'night-patrol');
+  assert(await state.resolvePreview(1, false));
+  assert.equal(state.wardrobe, null);
+  assert(await state.tryOn(2, { wardrobe: shoes }));
+  assert(await state.resolvePreview(2, true));
+  const restored = new Appearance(wardrobeImages, file);
+  await restored.load(avatarAssets);
+  assert.deepEqual(restored.png, png);
+  assert.deepEqual(restored.wardrobe, shoes);
+  assert.equal(restored.baseOutfit, 'night-patrol');
+  assert.deepEqual(JSON.parse(await readFile(file)).savedOutfits, [{ base, wardrobe: shoes }]);
+  assert(await restored.apply({ kind: 'undo' }));
+  assert.equal(restored.wardrobe, null);
+  assert.deepEqual(restored.png, png);
 });

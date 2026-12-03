@@ -9,6 +9,7 @@ export function startAvatar(canvas, speechPose) {
   let source = sprite;
   let portrait = sprite;
   let wardrobe = null;
+  let baseOutfit = null;
   let revision = null;
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const ctx = canvas.getContext('2d');
@@ -118,7 +119,7 @@ export function startAvatar(canvas, speechPose) {
 
   function refreshPortrait() {
     if (!source.naturalWidth || (wardrobe && (!hairMask.naturalWidth || !wardrobeArt.naturalWidth))) return;
-    portrait = wardrobe ? renderWardrobe(source, hairMask, wardrobeArt, wardrobe) : source;
+    portrait = wardrobe ? renderWardrobe(source, hairMask, wardrobeArt, wardrobe, baseOutfit) : source;
     previousFrame = '';
   }
 
@@ -250,6 +251,7 @@ export function startAvatar(canvas, speechPose) {
     if (!next?.png) {
       source = sprite;
       wardrobe = next?.wardrobe ?? null;
+      baseOutfit = null;
       refreshPortrait();
       return;
     }
@@ -258,6 +260,7 @@ export function startAvatar(canvas, speechPose) {
       if (revision !== target || image.naturalWidth !== canvas.width || image.naturalHeight !== canvas.height) return;
       source = image;
       wardrobe = next.wardrobe;
+      baseOutfit = next.baseOutfit;
       refreshPortrait();
     };
     image.src = new URL(`/appearance.png?revision=${target}`, import.meta.url).href;
