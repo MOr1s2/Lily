@@ -60,7 +60,7 @@ export function readWardrobe(value, current) {
   return outfit;
 }
 
-export const wardrobePrompt = `你为一位成年动漫桌面伴侣设计穿搭。把用户的换装指令转成一个 JSON 对象。只写需改动的部位，未写的部位沿用现状，null 表示该部位使用原画。当前方案为 null 时，原画是围巾配针织衫、深蓝长裙和深色靴子。用户只说「换装」或「换一套」时，直接设计一套新搭配，选择不同版型的上衣、下装和鞋。
+export const wardrobePrompt = `你为一位成年动漫桌面伴侣设计穿搭。把用户的换装指令转成一个 JSON 对象。只写需改动的部位，未写的部位沿用现状，null 表示使用底图中该部位的衣物。baseOutfit 是当前穿着的预设或自定义底图，current 是叠加在底图上的衣物。没有 baseOutfit 时底图是围巾配针织衫、深蓝长裙和深色靴子。用户只说「换装」或「换一套」时，直接设计一套新搭配，选择不同版型的上衣、下装和鞋。
 top 支持 kind 为 jacket（翻领机车夹克）、shirt（蝴蝶结衬衫）、dress（圆领缎面连衣裙）。可选袖长 sleeve 为 ${sleeves.join('/')}，衣长 length 为 ${topLengths.join('/')}，宽松度 fit 是 0 到 1 的数字。衣长对连衣裙仅用 bottom.length 指定。设计连衣裙须同时选一款裙子作为下装，从连衣裙换成裤装须同时换掉连衣裙上身。
 bottom 支持 kind 为 wide_leg_pants（阔腿裤）、slim_pants（修身裤）、shorts（短裤）、pleated_skirt（百褶裙）、a_line_skirt（A 字裙）。可选长度 length 为 ${bottomLengths.join('/')}，裤口或裙摆宽度 flare 是 0 到 1 的数字。裙子可指定 pattern 为 plain 或 plaid。
 shoes 支持 kind 为 boots（靴子）、sneakers（运动鞋或帆布鞋）、loafers（乐福鞋）。

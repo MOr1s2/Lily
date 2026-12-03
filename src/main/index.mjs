@@ -1,7 +1,6 @@
 import { app, BrowserWindow, Menu, Tray, desktopCapturer, ipcMain, nativeImage, net,
   powerMonitor, protocol, safeStorage, screen, session, shell, systemPreferences } from 'electron';
 import { EventEmitter, once } from 'node:events';
-import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,7 +15,7 @@ import { installMacUpdate, macUpdateTarget } from './mac-update.mjs';
 import { installWindowsUpdate, pruneWindowsVersions, windowsUpdateTarget } from './windows-update.mjs';
 import { watchWindowsFullscreen } from './windows-fullscreen.mjs';
 import { Appearance, AppearanceError } from './appearance.mjs';
-import { readLocalState, writeLocalState } from './local-state.mjs';
+import { readLocalState, windowsProfileDirectory, writeLocalState } from './local-state.mjs';
 import { Proactive } from './proactive.mjs';
 import { knownHairColor, voiceCommand } from './voice-command.mjs';
 
@@ -35,7 +34,7 @@ const microphonePermission = { level: 'yellow', message: '请在系统设置中�
 const screenPermission = { level: 'yellow', message: '请在系统设置中允许 Lily 录制屏幕，再开启观察。' };
 const state = {
   version: app.getVersion(), configured: false, hidden: false, micOn: false, micEpoch: 0, watchOn: false, watchEpoch: 0,
-  sourceId: null, phase: 'idle', text: '', sources: [], issues: { key: missingKey },
+  sourceId: null, watchPaused: false, phase: 'idle', text: '', sources: [], issues: { key: missingKey },
   proactive: true, appearance: null, outfitPreview: null,
 };
 let pet, settings, tray, vault, client, apiKey, connectionCheck, turn, captureDisplay;
@@ -50,13 +49,14 @@ let lastVoiceAt = 0;
 let fullscreen = false;
 let openingMic = false;
 let openingObservation = false;
+let settingsOpen = false;
 let credentialChange = false;
 let updateAsset, updateDownload;
 let checkingUpdate = false;
 let installingUpdate = false;
 let quitAfterInstall = false;
 let replyId = 0;
-let watchTimer, windowTimer, pruneTimer, moveTimer, stopFullscreen;
+let watchTimer, windowTimer, pruneTimer, stopFullscreen;
 let panelSignature, ignored, drag;
 let regions = [];
 let history = [];
@@ -71,10 +71,11 @@ if (process.platform === 'win32') {
   app.setAppUserModelId('com.lily.desktop');
   if (!app.commandLine.hasSwitch('user-data-dir')) {
     // Chromium's Windows encryption key is stored in the existing profile.
-    const previousProfile = join(app.getPath('appData'), '栗栗');
-    if (existsSync(join(previousProfile, credentialName)) && !existsSync(join(app.getPath('userData'), credentialName))) {
-      app.setPath('userData', previousProfile);
-      app.setPath('sessionData', previousProfile);
+    const current = app.getPath('userData');
+    const profile = windowsProfileDirectory(current, join(app.getPath('appData'), '栗栗'), credentialName);
+    if (profile !== current) {
+      app.setPath('userData', profile);
+      app.setPath('sessionData', profile);
     }
   }
 }
@@ -83,12 +84,12 @@ function publish() {
   for (const win of [pet, settings]) {
     if (win && !win.isDestroyed()) win.webContents.send('lily:state-change', { ...state });
   }
-  const signature = `${state.hidden}/${state.micOn}/${state.watchOn}/${state.proactive}`;
+  const signature = `${state.hidden}/${state.micOn}/${state.watchOn}/${state.watchPaused}/${state.proactive}`;
   if (tray && signature !== panelSignature) {
     panelSignature = signature;
     const actions = state.hidden ? [{ label: '显示 Lily', click: restorePet }] : [
       { label: state.micOn ? '关闭麦克风' : '开启麦克风', click: () => void toggleMic() },
-      { label: state.watchOn ? '关闭屏幕观察' : '开启屏幕观察', click: () => void toggleObservation() },
+      { label: state.watchPaused ? '关闭屏幕观察（设置中已暂停）' : state.watchOn ? '关闭屏幕观察' : '开启屏幕观察', click: () => void toggleObservation() },
       { label: '主动开口', type: 'checkbox', checked: state.proactive, click: item => setProactive(item.checked) },
       { label: '设置', click: showSettings },
       { label: '隐藏 Lily', click: hidePet },
@@ -211,10 +212,11 @@ function petDisplay() {
   });
 }
 
-function stopObservation(issue = null) {
+function stopObservation(issue = null, pauseForSettings = false) {
   openingObservation = false;
   state.watchEpoch++;
   state.watchOn = false;
+  state.watchPaused = pauseForSettings;
   state.sourceId = null;
   setIssue('observation', issue);
   captureDisplay = undefined;
@@ -231,12 +233,22 @@ function stopObservation(issue = null) {
 }
 
 async function startObservation() {
+  if (state.hidden || !client) return;
+  if (settingsOpen) {
+    state.watchPaused = true;
+    publish();
+    return;
+  }
+  if (state.watchPaused) {
+    state.watchPaused = false;
+    publish();
+  }
   openingObservation = true;
   const epoch = ++state.watchEpoch;
   try {
-    const display = petDisplay();
     const screens = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
     if (epoch !== state.watchEpoch) return;
+    const display = petDisplay();
     const selected = screens.find(item => item.display_id === String(display.id))
       ?? (screens.length === 1 && screen.getAllDisplays().length === 1 ? screens[0] : null);
     if (!selected) {
@@ -258,7 +270,7 @@ async function startObservation() {
 
 async function toggleObservation() {
   if (state.hidden) return;
-  if (state.watchOn || openingObservation) return stopObservation();
+  if (state.watchOn || state.watchPaused || openingObservation) return stopObservation();
   if (requireKey()) await startObservation();
 }
 
@@ -350,7 +362,7 @@ function resetProactive() {
 function refreshAppearance() {
   const png = Boolean(appearance.png);
   const wardrobe = appearance.wardrobe;
-  state.appearance = png || wardrobe ? { revision: ++appearanceRevision, png, wardrobe } : null;
+  state.appearance = png || wardrobe ? { revision: ++appearanceRevision, png, wardrobe, baseOutfit: appearance.baseOutfit } : null;
   state.outfitPreview = appearance.previewId;
 }
 
@@ -360,9 +372,10 @@ async function editAppearance(command, job) {
   if (command.hair && !hair) throw new AppearanceError('没有识别出要更换的发色，请说出颜色名。');
   signal.throwIfAborted();
   if (command.outfit) {
-    const change = { hair, wardrobe: await api.designOutfit(command.outfit, appearance.wardrobe, signal) };
+    const design = request => api.designOutfit(request, appearance.wardrobe, signal, appearance.baseOutfit);
+    const change = { hair, wardrobe: await design(command.outfit) };
     if (!await appearance.tryOn(job.id, change, signal)) {
-      change.wardrobe = await api.designOutfit(`${command.outfit}。请生成一套和当前搭配不同的服装。`, appearance.wardrobe, signal);
+      change.wardrobe = await design(`${command.outfit}。请生成一套和当前搭配不同的服装。`);
       if (!await appearance.tryOn(job.id, change, signal)) {
         throw new AppearanceError('这次生成的穿搭和当前相同，请再换一次。');
       }
@@ -666,6 +679,7 @@ function hidePet() {
   drag = null;
   pet.webContents.setAudioMuted(true);
   pet.hide();
+  settingsOpen = false;
   settings?.hide();
   finishReply(turn);
   stopMic();
@@ -681,14 +695,20 @@ function restorePet() {
 
 function showSettings() {
   if (state.hidden) return;
+  settingsOpen = true;
+  if (state.watchOn || openingObservation) stopObservation(null, true);
   if (!settings || settings.isDestroyed()) {
     settings = new BrowserWindow({ width: 510, height: 560, minWidth: 340, minHeight: 490,
       title: 'Lily · 设置', icon: iconPath, show: false, webPreferences: preferences,
     });
     settings.setContentProtection(true);
     prohibitNavigation(settings, LATEST_RELEASE_PAGE);
-    settings.once('ready-to-show', () => { if (!state.hidden) settings?.show(); });
-    settings.on('closed', () => { settings = null; });
+    settings.once('ready-to-show', () => { if (settingsOpen && !state.hidden) settings?.show(); });
+    settings.on('closed', () => {
+      settingsOpen = false;
+      settings = null;
+      if (state.watchPaused) void startObservation();
+    });
     void settings.loadURL(settingsPage);
   } else {
     settings.show();
@@ -718,13 +738,10 @@ function createPet() {
     }
   });
   pet.on('move', () => {
-    clearTimeout(moveTimer);
-    moveTimer = setTimeout(() => {
-      if (state.watchOn && petDisplay().id !== captureDisplay) {
-        stopObservation();
-        void startObservation();
-      }
-    }, 250);
+    if (state.watchOn && petDisplay().id !== captureDisplay) {
+      stopObservation();
+      void startObservation();
+    }
   });
   pet.webContents.on('render-process-gone', () => {
     stopMic();
@@ -835,6 +852,7 @@ function wireIPC() {
       const key = value === null ? null : normalizeKey(value);
       if (key) await vault.save(key);
       else await vault.remove();
+      const resumeObservation = key && (state.watchPaused || state.watchOn || openingObservation);
       updateConnectionIssue(null);
       stopMic();
       stopObservation();
@@ -847,6 +865,7 @@ function wireIPC() {
       setIssue('voice', null);
       publish();
       void checkConnection();
+      if (resumeObservation) void startObservation();
     } finally {
       credentialChange = false;
     }
@@ -1004,7 +1023,8 @@ else {
       updateDownload?.abort();
       return;
     }
-    for (const id of [watchTimer, windowTimer, pruneTimer, moveTimer]) clearTimeout(id);
+    state.watchPaused = false;
+    for (const id of [watchTimer, windowTimer, pruneTimer]) clearTimeout(id);
     stopFullscreen?.();
     updateConnectionIssue(null);
     updateDownload?.abort();

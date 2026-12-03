@@ -76,18 +76,7 @@ function readManifest(manifest) {
   })) };
 }
 
-async function latestRelease(fetcher) {
-  const deadline = AbortSignal.timeout(UPDATE_CHECK_TIMEOUT_MS);
-  try {
-    const manifestDeadline = AbortSignal.any([deadline, AbortSignal.timeout(UPDATE_MANIFEST_TIMEOUT_MS)]);
-    return readManifest(await fetchRelease(fetcher, UPDATE_MANIFEST_URL, manifestDeadline));
-  } catch {
-    return fetchRelease(fetcher, RELEASE_API, deadline);
-  }
-}
-
-export async function checkUpdate(current, fetcher, platform = process.platform, arch = process.arch) {
-  const release = await latestRelease(fetcher);
+function selectUpdate(current, release, platform, arch) {
   const installed = versionParts(current);
   const latest = versionParts(release?.tag_name);
   const difference = latest.map((part, index) => part - installed[index]).find(value => value !== 0) ?? 0;
@@ -96,9 +85,11 @@ export async function checkUpdate(current, fetcher, platform = process.platform,
   const version = latest.join('.');
   const target = bundles[`${platform}-${arch}`];
   if (!target || !Array.isArray(release.assets)) return { kind: 'unavailable', version };
-  const formats = platform === 'darwin' ? ['.dmg', '.zip'] : ['-setup.exe', '.zip'];
-  for (const format of formats) {
-    const name = `Lily-${version}-${target}${format}`;
+  const packages = platform === 'darwin'
+    ? [`${target}.dmg`, `mac-${arch}.dmg`, `${target}.zip`, `mac-${arch}.zip`]
+    : [`${target}-setup.exe`, `${target}.zip`];
+  for (const suffix of packages) {
+    const name = `Lily-${version}-${suffix}`;
     const url = `${DOWNLOAD_ROOT}/${release.tag_name}/${name}`;
     const match = release.assets.find(item =>
       item?.name === name && item.browser_download_url === url && item.state === 'uploaded' &&
@@ -106,6 +97,19 @@ export async function checkUpdate(current, fetcher, platform = process.platform,
     if (match) return { kind: 'newer', version, asset: { name, url, size: match.size, digest: match.digest } };
   }
   return { kind: 'unavailable', version };
+}
+
+export async function checkUpdate(current, fetcher, platform = process.platform, arch = process.arch) {
+  const deadline = AbortSignal.timeout(UPDATE_CHECK_TIMEOUT_MS);
+  try {
+    const manifestDeadline = AbortSignal.any([deadline, AbortSignal.timeout(UPDATE_MANIFEST_TIMEOUT_MS)]);
+    const release = readManifest(await fetchRelease(fetcher, UPDATE_MANIFEST_URL, manifestDeadline));
+    const result = selectUpdate(current, release, platform, arch);
+    if (result.kind !== 'unavailable' || !bundles[`${platform}-${arch}`]) return result;
+  } catch {
+    // Older releases can omit the manifest. Split builds can omit a platform.
+  }
+  return selectUpdate(current, await fetchRelease(fetcher, RELEASE_API, deadline), platform, arch);
 }
 
 async function saveArchive(path, directory, archive) {

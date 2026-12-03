@@ -5,7 +5,32 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { checkUpdate } from '../src/main/updates.mjs';
+import { windowsProfileDirectory } from '../src/main/local-state.mjs';
 import { installWindowsUpdate, pruneWindowsVersions, windowsUpdateTarget } from '../src/main/windows-update.mjs';
+
+test('a migrated Windows profile survives key removal and respects an existing new profile', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'lily-profile-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const previous = join(directory, '栗栗');
+  const current = join(directory, 'Lily');
+  await Promise.all([mkdir(previous), mkdir(current)]);
+  const key = 'deepseek.key';
+  const select = () => windowsProfileDirectory(current, previous, key);
+  assert.equal(select(), current);
+  await writeFile(join(previous, key), 'fixture');
+  await writeFile(join(current, key), 'fixture');
+  assert.equal(select(), current);
+  await rm(join(current, key));
+  assert.equal(select(), previous);
+  await rm(join(previous, key));
+  assert.equal(select(), previous);
+  await rm(join(previous, '.lily-profile'));
+  await writeFile(join(previous, 'appearance.json'), '{}');
+  await writeFile(join(current, 'preferences.json'), '{}');
+  assert.equal(select(), current);
+  await rm(join(current, 'preferences.json'));
+  assert.equal(select(), previous);
+});
 
 const setup = (version, data) => {
   const name = `Lily-${version}-win-x64-setup.exe`;

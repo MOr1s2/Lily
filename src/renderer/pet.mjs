@@ -137,7 +137,8 @@ function render(next) {
   const micOn = !next.hidden && next.micOn;
   const watchOn = !next.hidden && next.watchOn;
   setToggle(micButton, micOn, '麦克风', 'mic', 'mic-off');
-  setToggle(observeButton, watchOn, '屏幕观察', 'eye', 'eye-off');
+  setToggle(observeButton, watchOn || next.watchPaused, '屏幕观察', 'eye', 'eye-off');
+  if (next.watchPaused) observeButton.title = '屏幕观察已暂停，关闭设置后恢复。点击可关闭观察。';
   renderStatus();
   const thinking = !next.hidden && next.phase === 'thinking';
   const speaking = !next.hidden && next.phase === 'speaking';

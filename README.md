@@ -8,7 +8,7 @@
 2. 将光标移动到 Lily 身上或气泡上。人物上方会浮出状态灯、麦克风、眼睛、设置和隐藏按钮，光标移开约 1.5 秒后收起。触屏可轻点 Lily 显示控制栏。使用鼠标拖动 Lily 可调整位置。
 3. 点击齿轮，填写 DeepSeek API Key。可先测试连接，再保存。密钥由系统加密保存在本机。
 4. 点击麦克风开始听，直接说话，停顿后 Lily 会用 Stella 女声回答。生成回答和准备首句语音时，气泡显示三个点。播报时显示当前句。涉及联网查询时可点击气泡里的来源。空闲时收起气泡。
-5. 点击眼睛开启桌宠所在显示器的全屏观察。macOS 首次需要在系统设置中授权屏幕录制和麦克风。按系统提示重开应用后，再点击对应图标。
+5. 点击眼睛开启桌宠所在显示器的全屏观察。打开 Lily 设置会暂停采集并清空待发送的画面。关闭设置后恢复观察，暂停期间也可以从控制栏或托盘关闭观察。macOS 首次需要在系统设置中授权屏幕录制和麦克风。按系统提示重开应用后，再点击对应图标。
 6. 打开设置里的「检查更新」查看最新版本。Windows 和 macOS 显示「下载并安装」时，Lily 会安装新版并自动重新打开，继续使用本机设置。Windows v0.1.12 及更早版本请先退出旧版，再运行新版 EXE 安装包。点「下载更新」可将安装包保存到系统下载文件夹。
 
 macOS 升级到 Lily 后如遇到密钥或权限提示，请在设置中重新保存 API Key，并在系统设置中授权对应权限。
@@ -39,6 +39,8 @@ npm test
 npm run package
 ```
 
+在有图形桌面的环境运行 `npm run test:desktop`，可用模拟屏幕和 API 检查设置期间的截屏暂停、跨屏切换和局部换装。
+
 需要 Node.js 22.12 或以上。打包结果在 `dist/`。运行 `npm run package -- win-x64` 会生成 Windows 安装 EXE 和 ZIP，需安装 NSIS，也可以用 `LILY_MAKENSIS` 指定编译器。在 macOS 上运行 `npm run package -- mac-universal` 会生成临时签名的通用 DMG 和供旧版应用内更新使用的 ZIP。其他系统可以用 `LILY_MAC_CODESIGN` 指定 `rcodesign` 来构建 macOS 通用 ZIP。可按需指定 `mac-arm64` 或 `mac-x64` 构建单架构包。已有 Electron 官方 ZIP 时，可用 `LILY_ELECTRON_ZIP_DIR` 指定所在目录。
 
-发布新版时，将打包生成的 `Lily-update.json` 与对应的安装包一起上传到同一条 GitHub Release。
+发布新版时，将打包生成的 `Lily-update.json` 与对应的安装包一起上传到同一条 GitHub Release。若 Windows 和 macOS 在不同机器打包，把本次准备发布的安装包放进同一个目录，再运行 `npm run update-manifest -- <目录>`。该命令会从目录内本版本的 EXE、DMG 和 ZIP 重新计算文件大小和 SHA-256，生成一份完整清单。

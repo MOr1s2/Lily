@@ -21,6 +21,11 @@ const presetNames = [
 ];
 const outfitKey = outfit => typeof outfit === 'string' ? outfit : JSON.stringify(outfit);
 const drawnOutfit = wardrobe => wardrobe && Object.values(wardrobe).some(Boolean) ? wardrobe : null;
+const baseImage = outfit => typeof outfit === 'string' ? outfit : outfit?.base;
+function layeredOutfit(base, wardrobe) {
+  const layers = drawnOutfit(wardrobe);
+  return base && layers ? { base, wardrobe: layers } : base || layers;
+}
 const sameAppearance = (a, b) => a.hair === b.hair && outfitKey(a.outfit) === outfitKey(b.outfit);
 
 export class AppearanceError extends Error {}
@@ -48,7 +53,12 @@ export class Appearance {
   get #displayed() { return this.#preview?.appearance ?? this.#current; }
   get wardrobe() {
     const { outfit } = this.#displayed;
-    return typeof outfit === 'object' ? outfit : null;
+    return outfit?.wardrobe ?? (typeof outfit === 'object' ? outfit : null);
+  }
+  get baseOutfit() {
+    const base = baseImage(this.#displayed.outfit);
+    if (!base) return null;
+    return this.#presetImages.has(base) ? base.slice('preset:'.length) : 'custom';
   }
 
   async load(assets) {
@@ -93,11 +103,17 @@ export class Appearance {
       this.#readImage(Buffer.from(value, 'base64'), width, height);
       return value;
     }
+    if (typeof value?.base === 'string') {
+      const base = this.#readOutfit(value.base);
+      const wardrobe = readWardrobe(value.wardrobe);
+      if (!base || !wardrobe) throw new AppearanceError('保存的穿搭图层无法读取。');
+      return layeredOutfit(base, wardrobe);
+    }
     return drawnOutfit(readWardrobe(value));
   }
 
   #render(snapshot) {
-    const raster = typeof snapshot.outfit === 'string' && snapshot.outfit;
+    const raster = baseImage(snapshot.outfit);
     if (!snapshot.hair && !raster) return null;
     const base = raster ? this.#presetImages.get(raster) ?? this.#readImage(Buffer.from(raster, 'base64'), width, height) : this.#base;
     if (!snapshot.hair) return base;
@@ -127,7 +143,7 @@ export class Appearance {
   #edited(base, { hair, wardrobe }) {
     return {
       hair: hair ?? base.hair,
-      outfit: wardrobe ? drawnOutfit(wardrobe) : base.outfit,
+      outfit: wardrobe ? layeredOutfit(baseImage(base.outfit), wardrobe) : base.outfit,
     };
   }
 

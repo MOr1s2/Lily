@@ -105,6 +105,13 @@ test('the pet speaks one cleaned sentence at a time and links only web citations
   return assert.rejects(client.test(), error => error instanceof DeepSeekError && error.status === 401);
 });
 
+test('spoken numbers and version strings survive Markdown list cleanup', () => {
+  assert.deepEqual(speechLines('-5°C，注意保暖。'), ['-5°C，注意保暖。']);
+  assert.deepEqual(speechLines('3.14 是圆周率的近似值。'), ['3.14 是圆周率的近似值。']);
+  assert.deepEqual(speechLines('0.1.18 是当前版本。'), ['0.1.18 是当前版本。']);
+  assert.deepEqual(speechLines('1. 先保存。\n- 再退出。'), ['先保存。', '再退出。']);
+});
+
 test('timeouts, rate limits and invalid synthesized audio have distinct status colors', async () => {
   const timedOut = new DeepSeek('local-test-key', async () => { throw new DOMException('Timeout', 'TimeoutError'); });
   await assert.rejects(timedOut.test(), error => {
@@ -192,6 +199,33 @@ test('invalid release manifests fall back to the official GitHub API', async () 
       kind: 'newer', version: '0.1.10', asset: { name, url, size: 15, digest: undefined },
     });
     assert.deepEqual(requests, [UPDATE_MANIFEST_URL, api]);
+  }
+});
+
+test('single-architecture macOS updates only select a compatible build', async () => {
+  const asset = { name: 'Lily-0.1.18-mac-arm64.dmg', size: 42, digest: 'sha256:' + '1'.repeat(64) };
+  const published = async url => Response.json({ tag_name: 'v0.1.18', assets: url === UPDATE_MANIFEST_URL ? [asset] : [] });
+  const update = await checkUpdate('0.1.17', published, 'darwin', 'arm64');
+  assert.equal(update.asset.name, asset.name);
+  assert.deepEqual(await checkUpdate('0.1.17', published, 'darwin', 'x64'), { kind: 'unavailable', version: '0.1.18' });
+});
+
+test('a valid partial manifest can find the other platform in the release', async () => {
+  const tag = 'v0.1.18';
+  const assets = ['mac-universal.dmg', 'win-x64-setup.exe'].map(suffix => {
+    const name = 'Lily-0.1.18-' + suffix;
+    return { name, size: 42, digest: 'sha256:' + '1'.repeat(64), state: 'uploaded',
+      browser_download_url: `https://github.com/MOr1s2/Lily/releases/download/${tag}/${name}` };
+  });
+  for (const [platform, arch, index] of [['win32', 'x64', 1], ['darwin', 'arm64', 0]]) {
+    const requests = [];
+    const fetcher = async url => {
+      requests.push(url);
+      return Response.json({ tag_name: tag, assets: url === UPDATE_MANIFEST_URL ? [assets[1 - index]] : assets });
+    };
+    const update = await checkUpdate('0.1.17', fetcher, platform, arch);
+    assert.equal(update.asset.name, assets[index].name);
+    assert.deepEqual(requests, [UPDATE_MANIFEST_URL, 'https://api.github.com/repos/MOr1s2/Lily/releases/latest']);
   }
 });
 
